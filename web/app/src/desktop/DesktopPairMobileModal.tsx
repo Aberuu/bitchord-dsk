@@ -1,5 +1,6 @@
 import { Check, CheckCircle2, Copy, QrCode, RefreshCw, ShieldCheck, Smartphone, Wifi, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PairingCodeBoxes } from '@/components/PairingCodeBoxes';
 import { QrCodeSvg } from '@/components/QrCodeSvg';
 import {
   desktopApi,
@@ -235,18 +236,18 @@ function DesktopPairMobileModalContent({
         <div className="flex items-start justify-between gap-3 border-b border-(--labelDivider) px-5 pt-4 pb-3.5">
           <div className="min-w-0">
             <h2 id="pair-mobile-title" className="type-[700_18px/22px] text-primary">
-              Pair Mobile Device
+              Pair Another Device
             </h2>
             <p id="pair-mobile-subtitle" className="mt-1 type-footnote text-secondary">
-              Scan with BitChord on Android to transfer your session and pair over Wi-Fi.
+              Scan this QR code or enter the 6-character code on another BitChord device on the same Wi-Fi.
             </p>
           </div>
           <button
             ref={closeRef}
             type="button"
             onClick={onClose}
-            aria-label="Close mobile pairing dialog"
-            className="grid min-h-[44px] min-w-[44px] flex-none place-items-center rounded-full text-secondary transition-colors hover:bg-quinary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-key"
+            aria-label="Close device pairing dialog"
+            className="grid min-h-[44px] min-w-[44px] flex-none place-items-center rounded-full text-secondary transition-colors hover:bg-quinary hover:text-primary"
           >
             <X size={18} strokeWidth={2.2} aria-hidden="true" />
           </button>
@@ -354,15 +355,18 @@ function DesktopPairMobileModalContent({
                   label="BitChord Desktop to Mobile pairing QR code"
                 />
 
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                  <div className="rounded-[12px] border border-(--labelDivider) bg-page px-3.5 py-2 font-mono text-[19px] font-bold tracking-[0.14em] text-primary">
-                    {offer.code ?? '------'}
-                  </div>
+                <div className="mt-3 flex w-full flex-col items-center gap-2">
+                  <PairingCodeBoxes
+                    value={offer.code}
+                    readOnly
+                    ariaLabel={offer.code ? `Pairing code ${offer.code}` : 'Pairing code unavailable'}
+                  />
                   {offer.code && (
                     <button
                       type="button"
+                      aria-label="Copy pairing code"
                       onClick={() => void handleCopyCode()}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[12px] border border-(--labelDivider) bg-page px-3 text-[13px] font-medium text-primary transition-colors hover:bg-quaternary"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[12px] border border-(--labelDivider) bg-page px-3.5 text-[13px] font-medium text-primary transition-colors hover:bg-quaternary"
                     >
                       {copiedCode ? (
                         <Check size={15} className="text-green" aria-hidden="true" />

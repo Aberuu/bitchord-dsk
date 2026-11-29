@@ -120,6 +120,9 @@ describe('FullScreenPlayer exit animation and Ctrl+K search', () => {
         stream: null,
       },
       status: 'playing',
+      volume: 1,
+      muted: false,
+      bitPerfectStatus: null,
       queue: [],
       index: -1,
     });
@@ -140,7 +143,14 @@ describe('FullScreenPlayer exit animation and Ctrl+K search', () => {
       devices: [],
       error: null,
     });
-    usePlayer.setState({ nowPlaying: null, queue: [], index: -1 });
+    usePlayer.setState({
+      nowPlaying: null,
+      volume: 1,
+      muted: false,
+      bitPerfectStatus: null,
+      queue: [],
+      index: -1,
+    });
     vi.useRealTimers();
   });
 
@@ -284,5 +294,73 @@ describe('FullScreenPlayer exit animation and Ctrl+K search', () => {
     });
     expect(useUi.getState().audioOutputOpen).toBe(true);
     expect(useUi.getState().castModalOpen).toBe(false);
+  });
+
+  it('adjusts fullscreen horizontal volume by 5% per mouse wheel step and respects mute and Bit-Perfect lock', () => {
+    usePlayer.setState({ volume: 0.5, muted: false });
+    renderFs(false);
+
+    const slider = host.querySelector<HTMLInputElement>('section[aria-label="Player"] input[type="range"]')!;
+    const muteBtn = host.querySelector<HTMLButtonElement>('section[aria-label="Player"] button[aria-label="Mute"]')!;
+    expect(slider).toBeTruthy();
+    expect(slider.style.getPropertyValue('--fill')).toBe('50%');
+
+    // Scroll up raises volume by 5%.
+    const upEvent = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+    act(() => {
+      slider.dispatchEvent(upEvent);
+    });
+    expect(upEvent.defaultPrevented).toBe(true);
+    expect(usePlayer.getState().volume).toBe(0.55);
+    expect(slider.value).toBe('0.55');
+    expect(slider.style.getPropertyValue('--fill')).toBe('55%');
+
+    // Scroll down over the mute speaker button lowers volume by 5%.
+    const downEvent = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+    act(() => {
+      muteBtn.dispatchEvent(downEvent);
+    });
+    expect(usePlayer.getState().volume).toBe(0.5);
+    expect(slider.style.getPropertyValue('--fill')).toBe('50%');
+
+    // Scrolling up while muted starts from 0% and unmutes cleanly to 5%.
+    act(() => {
+      usePlayer.setState({ volume: 0.8, muted: true });
+    });
+    act(() => {
+      slider.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
+    });
+    expect(usePlayer.getState().muted).toBe(true);
+    act(() => {
+      slider.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
+    });
+    expect(usePlayer.getState().muted).toBe(false);
+    expect(usePlayer.getState().volume).toBe(0.05);
+
+    // Bit-Perfect active locks local volume adjustments via wheel.
+    act(() => {
+      usePlayer.setState({
+        volume: 0.6,
+        muted: false,
+        bitPerfectStatus: {
+          active: true,
+          driver: 'wasapi-exclusive',
+          deviceName: 'DAC',
+          sampleRateHz: 192000,
+          outputBits: 24,
+          sourceBits: 24,
+          sourceRateHz: 192000,
+          exact: true,
+          dacLimited: false,
+          fallbackReason: null,
+        },
+      });
+    });
+    const blockedEvent = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    act(() => {
+      slider.dispatchEvent(blockedEvent);
+    });
+    expect(blockedEvent.defaultPrevented).toBe(false);
+    expect(usePlayer.getState().volume).toBe(0.6);
   });
 });

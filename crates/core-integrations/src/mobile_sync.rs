@@ -1,5 +1,8 @@
 use crate::cast::probe::list_active_lan_adapters;
-use crate::mobile_pairing::{MobilePairingService, PairedMobileRecord, RedeemRequest};
+use crate::mobile_pairing::{
+    bind_pairing_discovery_socket, MobilePairingService, PairedMobileRecord, RedeemCodeRequest,
+    RedeemRequest, PAIR_DISCOVERY_PORT, PAIR_DISCOVERY_QUERY,
+};
 use anyhow::{Context, Result};
 use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
@@ -322,6 +325,7 @@ impl SharedState {
 
 struct RunningHandle {
     port: u16,
+    discovery_port: Option<u16>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -409,7 +413,20 @@ impl MobileSyncService {
         }
     }
 
+    pub fn discovery_port(&self) -> Option<u16> {
+        self.running.lock().as_ref().and_then(|h| h.discovery_port)
+    }
+
     pub async fn start(&self, preferred_port: Option<u16>) -> Result<MobileSyncStatus> {
+        self.start_with_discovery(preferred_port, Some(PAIR_DISCOVERY_PORT))
+            .await
+    }
+
+    pub async fn start_with_discovery(
+        &self,
+        preferred_port: Option<u16>,
+        discovery_port: Option<u16>,
+    ) -> Result<MobileSyncStatus> {
         if self.running.lock().is_some() {
             return Ok(self.status());
         }
@@ -461,8 +478,43 @@ impl MobileSyncService {
             }
         });
 
+        let mut bound_discovery_port = None;
+        if let Some(dp) = discovery_port {
+            match bind_pairing_discovery_socket(dp) {
+                Ok(udp_sock) => {
+                    if let Ok(addr) = udp_sock.local_addr() {
+                        bound_discovery_port = Some(addr.port());
+                    }
+                    let shared_udp = Arc::clone(&self.shared);
+                    let mut shutdown_rx_udp = shutdown_tx.subscribe();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 256];
+                        loop {
+                            let packet = tokio::select! {
+                                _ = shutdown_rx_udp.wait_for(|v| *v) => None,
+                                recv = udp_sock.recv_from(&mut buf) => match recv {
+                                    Ok((n, src)) if &buf[..n] == PAIR_DISCOVERY_QUERY => Some(src),
+                                    _ => continue,
+                                },
+                            };
+                            let Some(src) = packet else { break; };
+                            if let Some(info) = shared_udp.pairing.discovery_announcement() {
+                                if let Ok(bytes) = serde_json::to_vec(&info) {
+                                    let _ = udp_sock.send_to(&bytes, src).await;
+                                }
+                            }
+                        }
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!("Pairing UDP discovery responder disabled: {err}");
+                }
+            }
+        }
+
         *self.running.lock() = Some(RunningHandle {
             port: public_port,
+            discovery_port: bound_discovery_port,
             shutdown_tx,
         });
 
@@ -1115,6 +1167,10 @@ fn build_http_router(shared: Arc<SharedState>) -> Router {
             "/api/pair/redeem",
             post(http_pair_redeem).options(http_options),
         )
+        .route(
+            "/api/pair/redeem-code",
+            post(http_pair_redeem_code).options(http_options),
+        )
         .route("/{*path}", options(http_options))
         .layer(DefaultBodyLimit::max(MAX_BACKUP_BYTES))
         .with_state(shared)
@@ -1486,6 +1542,26 @@ async fn http_pair_redeem(
         }
     };
     match shared.pairing.redeem_offer(req) {
+        Ok(resp) => with_cors(Json(resp).into_response()),
+        Err((status, code, msg)) => json_err(status, code, &msg),
+    }
+}
+
+async fn http_pair_redeem_code(
+    State(shared): State<Arc<SharedState>>,
+    payload: std::result::Result<Json<RedeemCodeRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match payload {
+        Ok(val) => val,
+        Err(err) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                &format!("Invalid pairing code request: {err}"),
+            );
+        }
+    };
+    match shared.pairing.redeem_offer_by_code(req) {
         Ok(resp) => with_cors(Json(resp).into_response()),
         Err((status, code, msg)) => json_err(status, code, &msg),
     }

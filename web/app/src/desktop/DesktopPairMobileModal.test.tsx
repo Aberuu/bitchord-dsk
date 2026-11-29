@@ -109,8 +109,19 @@ describe('DesktopPairMobileModal', () => {
 
     const dialog = host.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    expect(dialog?.textContent).toContain('Pair Mobile Device');
+    expect(dialog?.textContent).toContain('Pair Another Device');
+    expect(dialog?.querySelectorAll('.ring-key')).toHaveLength(0);
     expect(dialog?.textContent).toContain('7K4-9MP');
+    const codeGroup = host.querySelector('[role="group"][aria-label="Pairing code 7K4-9MP"]');
+    expect(codeGroup).not.toBeNull();
+    expect(Array.from(codeGroup!.querySelectorAll('[data-slot-index]')).map((el) => el.textContent)).toEqual([
+      '7',
+      'K',
+      '4',
+      '9',
+      'M',
+      'P',
+    ]);
     expect(dialog?.textContent).toContain('192.168.1.42:48221');
     expect(host.querySelector('svg[role="img"]')).not.toBeNull();
     expect(host.querySelector('input[type="checkbox"]')).toBeNull();

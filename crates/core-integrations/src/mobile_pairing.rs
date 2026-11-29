@@ -1,3 +1,4 @@
+use crate::cast::probe::list_active_lan_adapters;
 use crate::mobile_sync::MobileNowPlaying;
 use anyhow::{anyhow, Context, Result};
 use axum::http::StatusCode;
@@ -9,16 +10,25 @@ use core_auth::extract_signing_secret_present;
 use parking_lot::Mutex;
 use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::collections::HashSet;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::net::UdpSocket;
 use url::Url;
 use uuid::Uuid;
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 pub const PAIRING_TTL_MS: i64 = 3 * 60 * 1000;
+pub const PAIR_DISCOVERY_PORT: u16 = 48229;
+pub const PAIR_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 77);
+pub const PAIR_DISCOVERY_QUERY: &[u8] = b"BITCHORD_PAIR_DISCOVER_V1";
 const MAX_FAILED_ATTEMPTS: usize = 5;
 const PAIRING_KEY_LEN: usize = 32;
 const PAIRING_NONCE_LEN: usize = 24;
+const CODE_KDF_ROUNDS: usize = 50_000;
 const MAX_PAIRED_DEVICES: usize = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +117,37 @@ pub struct RedeemResponse {
     pub ciphertext: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemCodeRequest {
+    pub code: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub platform: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemCodeResponse {
+    pub v: u8,
+    pub offer_id: String,
+    pub nonce: String,
+    pub ciphertext: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredPairingPeer {
+    pub v: u8,
+    pub offer_id: String,
+    pub host: String,
+    pub port: u16,
+    pub desktop_name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedPairingQr {
     DesktopPair {
@@ -115,10 +156,6 @@ pub enum ParsedPairingQr {
         offer_id: String,
         key_b64: String,
         code: String,
-    },
-    OneKey {
-        key: String,
-        needs_pin: bool,
     },
 }
 
@@ -144,6 +181,8 @@ struct ActivePairingOffer {
     failed_attempts: usize,
     nonce_b64: String,
     ciphertext_b64: String,
+    code_nonce_b64: String,
+    code_ciphertext_b64: String,
 }
 
 impl ActivePairingOffer {
@@ -194,27 +233,21 @@ impl MobilePairingService {
             || !extract_signing_secret_present(&payload.yt_cookie_header)
         {
             return Err(anyhow!(
-                "Sign in to YouTube Music on Desktop before generating a mobile pairing QR."
+                "Sign in to YouTube Music on this device before sharing a pairing QR or code."
             ));
         }
 
         let json_bytes = serde_json::to_vec(payload)?;
         let mut key_bytes = [0u8; PAIRING_KEY_LEN];
-        let mut nonce_bytes = [0u8; PAIRING_NONCE_LEN];
         rand::rng().fill_bytes(&mut key_bytes);
-        rand::rng().fill_bytes(&mut nonce_bytes);
-
-        let cipher = XChaCha20Poly1305::new((&key_bytes).into());
-        let ciphertext = cipher
-            .encrypt(XNonce::from_slice(&nonce_bytes), json_bytes.as_slice())
-            .map_err(|_| anyhow!("Failed to encrypt desktop pairing bundle"))?;
+        let (nonce_b64, ciphertext_b64) = encrypt_pairing_payload(&key_bytes, &json_bytes)?;
 
         let offer_id = Uuid::new_v4().simple().to_string()[..16].to_string();
         let code = generate_pairing_code();
         let compact_code = normalize_code(&code);
+        let code_key = derive_code_key(&offer_id, &compact_code);
+        let (code_nonce_b64, code_ciphertext_b64) = encrypt_pairing_payload(&code_key, &json_bytes)?;
         let key_b64 = URL_SAFE_NO_PAD.encode(key_bytes);
-        let nonce_b64 = URL_SAFE_NO_PAD.encode(nonce_bytes);
-        let ciphertext_b64 = URL_SAFE_NO_PAD.encode(ciphertext);
         let expires_at_ms = now_ms() + PAIRING_TTL_MS;
 
         let mut qr_url = Url::parse("bitchord://pair")?;
@@ -228,7 +261,7 @@ impl MobilePairingService {
             .append_pair("c", &compact_code);
         let qr_uri = qr_url.to_string();
 
-        // Ephemeral key K stays only inside the visual QR URI, never stored in offer state.
+        // Ephemeral key stays strictly in qr_uri; code-only envelope uses offer-bound stretched KDF.
         let offer = ActivePairingOffer {
             offer_id,
             code,
@@ -241,10 +274,29 @@ impl MobilePairingService {
             failed_attempts: 0,
             nonce_b64,
             ciphertext_b64,
+            code_nonce_b64,
+            code_ciphertext_b64,
         };
         let view = offer.to_view();
         self.inner.lock().active_offer = Some(offer);
         Ok(view)
+    }
+
+    pub fn discovery_announcement(&self) -> Option<DiscoveredPairingPeer> {
+        let mut guard = self.inner.lock();
+        let ts = now_ms();
+        let offer = guard.active_offer.as_ref()?;
+        if ts > offer.expires_at_ms {
+            guard.active_offer = None;
+            return None;
+        }
+        Some(DiscoveredPairingPeer {
+            v: 1,
+            offer_id: offer.offer_id.clone(),
+            host: offer.lan_ip.clone(),
+            port: offer.port,
+            desktop_name: offer.desktop_name.clone(),
+        })
     }
 
     pub fn redeem_offer(
@@ -260,100 +312,124 @@ impl MobilePairingService {
             ));
         }
 
-        let ts = now_ms();
-        let (resp, paired_record) = {
-            let mut guard = self.inner.lock();
-            let Some(offer) = guard.active_offer.as_mut() else {
-                return Err((
-                    StatusCode::GONE,
-                    "offer_expired",
-                    "Pairing QR expired or already used. Generate a new QR on Desktop.".to_string(),
-                ));
-            };
+        let (consumed, record) = self.consume_active_offer(
+            Some(req.offer_id.trim()),
+            &submitted_code,
+            &req.device_id,
+            &req.device_name,
+            &req.platform,
+        )?;
 
-            if offer.offer_id != req.offer_id.trim() {
+        (self.on_paired)(record);
+        Ok(RedeemResponse {
+            v: 1,
+            nonce: consumed.nonce_b64,
+            ciphertext: consumed.ciphertext_b64,
+        })
+    }
+
+    pub fn redeem_offer_by_code(
+        &self,
+        req: RedeemCodeRequest,
+    ) -> std::result::Result<RedeemCodeResponse, (StatusCode, &'static str, String)> {
+        let submitted_code = normalize_code(&req.code);
+        if submitted_code.len() != 6 {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Enter the full 6-character pairing code.".to_string(),
+            ));
+        }
+
+        let (consumed, record) = self.consume_active_offer(
+            None,
+            &submitted_code,
+            &req.device_id,
+            &req.device_name,
+            &req.platform,
+        )?;
+
+        (self.on_paired)(record);
+        Ok(RedeemCodeResponse {
+            v: 1,
+            offer_id: consumed.offer_id,
+            nonce: consumed.code_nonce_b64,
+            ciphertext: consumed.code_ciphertext_b64,
+        })
+    }
+
+    fn consume_active_offer(
+        &self,
+        expected_offer_id: Option<&str>,
+        submitted_code: &str,
+        raw_device_id: &str,
+        raw_device_name: &str,
+        raw_platform: &str,
+    ) -> std::result::Result<(ActivePairingOffer, PairedMobileRecord), (StatusCode, &'static str, String)>
+    {
+        let ts = now_ms();
+        let mut guard = self.inner.lock();
+        let Some(offer) = guard.active_offer.as_mut() else {
+            return Err((
+                StatusCode::GONE,
+                "offer_expired",
+                "Pairing code expired or already used. Generate a new code on the signed-in device."
+                    .to_string(),
+            ));
+        };
+
+        if let Some(offer_id) = expected_offer_id {
+            if offer.offer_id != offer_id {
                 return Err((
                     StatusCode::GONE,
                     "offer_mismatch",
-                    "This QR code has been replaced by a newer one on Desktop.".to_string(),
+                    "This QR code has been replaced by a newer one on the signed-in device."
+                        .to_string(),
                 ));
             }
+        }
 
-            if ts > offer.expires_at_ms {
-                guard.active_offer = None;
-                return Err((
-                    StatusCode::GONE,
-                    "offer_expired",
-                    "Pairing QR expired. Generate a new QR on Desktop.".to_string(),
-                ));
-            }
+        if ts > offer.expires_at_ms {
+            guard.active_offer = None;
+            return Err((
+                StatusCode::GONE,
+                "offer_expired",
+                "Pairing code expired. Generate a new code on the signed-in device.".to_string(),
+            ));
+        }
 
+        if offer.failed_attempts >= MAX_FAILED_ATTEMPTS {
+            guard.active_offer = None;
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_attempts",
+                "Too many failed pairing attempts. Generate a new code on the signed-in device."
+                    .to_string(),
+            ));
+        }
+
+        let expected_code = normalize_code(&offer.code);
+        if !ct_eq(expected_code.as_bytes(), submitted_code.as_bytes()) {
+            offer.failed_attempts += 1;
             if offer.failed_attempts >= MAX_FAILED_ATTEMPTS {
                 guard.active_offer = None;
                 return Err((
                     StatusCode::TOO_MANY_REQUESTS,
                     "too_many_attempts",
-                    "Too many failed pairing attempts. Generate a new QR on Desktop.".to_string(),
+                    "Too many failed pairing attempts. Generate a new code on the signed-in device."
+                        .to_string(),
                 ));
             }
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "invalid_code",
+                "Incorrect pairing code.".to_string(),
+            ));
+        }
 
-            let expected_code = normalize_code(&offer.code);
-            if !ct_eq(expected_code.as_bytes(), submitted_code.as_bytes()) {
-                offer.failed_attempts += 1;
-                if offer.failed_attempts >= MAX_FAILED_ATTEMPTS {
-                    guard.active_offer = None;
-                    return Err((
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "too_many_attempts",
-                        "Too many failed pairing attempts. Generate a new QR on Desktop."
-                            .to_string(),
-                    ));
-                }
-                return Err((
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_code",
-                    "Incorrect pairing code.".to_string(),
-                ));
-            }
-
-            // Single-use atomic consume: replay attempts immediately fail with 410 Gone.
-            let consumed = guard.active_offer.take().expect("checked active_offer");
-            let device_id = if req.device_id.trim().is_empty() {
-                format!("mobile-{}", &Uuid::new_v4().simple().to_string()[..8])
-            } else {
-                req.device_id.trim().to_string()
-            };
-            let device_name = if req.device_name.trim().is_empty() {
-                "BitChord Mobile".to_string()
-            } else {
-                req.device_name.trim().to_string()
-            };
-            let platform = if req.platform.trim().is_empty() {
-                "android".to_string()
-            } else {
-                req.platform.trim().to_ascii_lowercase()
-            };
-
-            let record = PairedMobileRecord {
-                device_id: device_id.clone(),
-                device_name,
-                platform,
-                paired_at_ms: ts,
-            };
-            guard.paired_devices.retain(|d| d.device_id != device_id);
-            guard.paired_devices.insert(0, record.clone());
-            guard.paired_devices.truncate(MAX_PAIRED_DEVICES);
-
-            let resp = RedeemResponse {
-                v: 1,
-                nonce: consumed.nonce_b64,
-                ciphertext: consumed.ciphertext_b64,
-            };
-            (resp, record)
-        };
-
-        (self.on_paired)(paired_record);
-        Ok(resp)
+        let consumed = guard.active_offer.take().expect("checked active_offer");
+        let record = record_paired_device(&mut guard, raw_device_id, raw_device_name, raw_platform, ts);
+        Ok((consumed, record))
     }
 
     pub fn status(&self) -> PairingStatusView {
@@ -384,33 +460,118 @@ impl MobilePairingService {
     }
 }
 
+fn record_paired_device(
+    guard: &mut PairingInner,
+    raw_device_id: &str,
+    raw_device_name: &str,
+    raw_platform: &str,
+    ts: i64,
+) -> PairedMobileRecord {
+    let device_id = if raw_device_id.trim().is_empty() {
+        format!("device-{}", &Uuid::new_v4().simple().to_string()[..8])
+    } else {
+        raw_device_id.trim().to_string()
+    };
+    let device_name = if raw_device_name.trim().is_empty() {
+        "BitChord Device".to_string()
+    } else {
+        raw_device_name.trim().to_string()
+    };
+    let platform = if raw_platform.trim().is_empty() {
+        "windows".to_string()
+    } else {
+        raw_platform.trim().to_ascii_lowercase()
+    };
+
+    let record = PairedMobileRecord {
+        device_id: device_id.clone(),
+        device_name,
+        platform,
+        paired_at_ms: ts,
+    };
+    guard.paired_devices.retain(|d| d.device_id != device_id);
+    guard.paired_devices.insert(0, record.clone());
+    guard.paired_devices.truncate(MAX_PAIRED_DEVICES);
+    record
+}
+
+fn encrypt_pairing_payload(key: &[u8; PAIRING_KEY_LEN], json_bytes: &[u8]) -> Result<(String, String)> {
+    let mut nonce_bytes = [0u8; PAIRING_NONCE_LEN];
+    rand::rng().fill_bytes(&mut nonce_bytes);
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let ciphertext = cipher
+        .encrypt(XNonce::from_slice(&nonce_bytes), json_bytes)
+        .map_err(|_| anyhow!("Failed to encrypt pairing bundle"))?;
+    Ok((
+        URL_SAFE_NO_PAD.encode(nonce_bytes),
+        URL_SAFE_NO_PAD.encode(ciphertext),
+    ))
+}
+
+fn decrypt_pairing_payload(
+    key: &[u8; PAIRING_KEY_LEN],
+    nonce_b64: &str,
+    ciphertext_b64: &str,
+) -> Result<DesktopPairingPayload> {
+    let nonce_vec = URL_SAFE_NO_PAD
+        .decode(nonce_b64.as_bytes())
+        .map_err(|_| anyhow!("Malformed pairing nonce"))?;
+    if nonce_vec.len() != PAIRING_NONCE_LEN {
+        return Err(anyhow!("Invalid pairing nonce length"));
+    }
+    let ciphertext = URL_SAFE_NO_PAD
+        .decode(ciphertext_b64.as_bytes())
+        .map_err(|_| anyhow!("Malformed encrypted pairing payload"))?;
+
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let plain = cipher
+        .decrypt(XNonce::from_slice(&nonce_vec), ciphertext.as_slice())
+        .map_err(|_| {
+            anyhow!("Failed to decrypt pairing payload (incorrect code or tampered data).")
+        })?;
+
+    let payload: DesktopPairingPayload =
+        serde_json::from_slice(&plain).context("Invalid decrypted pairing payload JSON")?;
+    if payload.v != 1 {
+        return Err(anyhow!("Unsupported pairing payload version {}", payload.v));
+    }
+    if payload.yt_cookie_header.trim().is_empty()
+        || !extract_signing_secret_present(&payload.yt_cookie_header)
+    {
+        return Err(anyhow!(
+            "Pairing bundle did not contain valid YouTube Music credentials."
+        ));
+    }
+    Ok(payload)
+}
+
+fn derive_code_key(offer_id: &str, normalized_code: &str) -> [u8; PAIRING_KEY_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"BitChordPairCodeV1:");
+    hasher.update(offer_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(normalized_code.as_bytes());
+    let mut block: [u8; 32] = hasher.finalize().into();
+    for _ in 0..CODE_KDF_ROUNDS {
+        let mut h = Sha256::new();
+        h.update(block);
+        h.update(offer_id.as_bytes());
+        block = h.finalize().into();
+    }
+    block
+}
+
 pub fn parse_pairing_qr(raw: &str) -> Result<ParsedPairingQr> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(anyhow!("Scan or paste a BitChord Desktop QR code first."));
+        return Err(anyhow!("Scan or select a BitChord pairing QR code first."));
     }
 
-    if trimmed.starts_with("BC1K-") {
-        return Ok(ParsedPairingQr::OneKey {
-            key: trimmed.to_string(),
-            needs_pin: false,
-        });
-    }
-    if trimmed.starts_with("BC1P-") {
-        return Ok(ParsedPairingQr::OneKey {
-            key: trimmed.to_string(),
-            needs_pin: true,
-        });
-    }
-
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| anyhow!("Unrecognized QR code. Expected a BitChord Desktop pairing QR or 1-Key token."))?;
-    if !parsed.scheme().eq_ignore_ascii_case("bitchord")
-        || parsed.host_str() != Some("pair")
-    {
-        return Err(anyhow!(
-            "This QR code is not a BitChord Desktop pairing link."
-        ));
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        anyhow!("Unrecognized QR code. Expected a BitChord pairing QR (bitchord://pair).")
+    })?;
+    if !parsed.scheme().eq_ignore_ascii_case("bitchord") || parsed.host_str() != Some("pair") {
+        return Err(anyhow!("This QR code is not a BitChord pairing code."));
     }
 
     let mut version = None;
@@ -439,8 +600,10 @@ pub fn parse_pairing_qr(raw: &str) -> Result<ParsedPairingQr> {
     let host = host
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("Pairing QR is missing Desktop IP address."))?;
-    let port = port.filter(|p| *p > 0).ok_or_else(|| anyhow!("Pairing QR has an invalid port."))?;
+        .ok_or_else(|| anyhow!("Pairing QR is missing the sender IP address."))?;
+    let port = port
+        .filter(|p| *p > 0)
+        .ok_or_else(|| anyhow!("Pairing QR has an invalid port."))?;
     let offer_id = offer_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -501,56 +664,152 @@ pub async fn redeem_desktop_pairing(
         .send()
         .await
         .with_context(|| {
-            format!("Could not reach BitChord Desktop at {host}:{port}. Check that both devices are on the same Wi-Fi and Windows Firewall allows BitChord.")
+            format!("Could not reach signed-in device at {host}:{port}. Check that both devices are on the same Wi-Fi.")
         })?;
 
-    let status = resp.status();
-    if !status.is_success() {
-        let body: serde_json::Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
-        let msg = body
-            .get("message")
-            .and_then(|v| v.as_str())
-            .or_else(|| body.get("error").and_then(|v| v.as_str()))
-            .unwrap_or("Desktop rejected the pairing request.");
-        return Err(anyhow!("{msg}"));
+    if !resp.status().is_success() {
+        return Err(extract_error_from_response(resp).await);
     }
 
     let envelope: RedeemResponse = resp
         .json()
         .await
-        .context("Desktop returned an invalid pairing response")?;
+        .context("Signed-in device returned an invalid pairing response")?;
     if envelope.v != 1 {
         return Err(anyhow!("Unsupported pairing envelope version {}", envelope.v));
     }
 
-    let nonce_vec = URL_SAFE_NO_PAD
-        .decode(envelope.nonce.as_bytes())
-        .map_err(|_| anyhow!("Malformed pairing nonce"))?;
-    if nonce_vec.len() != PAIRING_NONCE_LEN {
-        return Err(anyhow!("Invalid pairing nonce length"));
-    }
-    let ciphertext = URL_SAFE_NO_PAD
-        .decode(envelope.ciphertext.as_bytes())
-        .map_err(|_| anyhow!("Malformed encrypted pairing payload"))?;
+    decrypt_pairing_payload(&key, &envelope.nonce, &envelope.ciphertext)
+}
 
-    let cipher = XChaCha20Poly1305::new((&key).into());
-    let plain = cipher
-        .decrypt(XNonce::from_slice(&nonce_vec), ciphertext.as_slice())
-        .map_err(|_| anyhow!("Failed to decrypt Desktop pairing payload (key mismatch or tampered data)."))?;
+pub async fn redeem_pairing_by_code(
+    http: &reqwest::Client,
+    host: &str,
+    port: u16,
+    code: &str,
+    device_id: &str,
+    device_name: &str,
+    platform: &str,
+) -> Result<DesktopPairingPayload> {
+    let compact_code = normalize_code(code);
+    if compact_code.len() != 6 {
+        return Err(anyhow!("Enter the full 6-character pairing code."));
+    }
 
-    let payload: DesktopPairingPayload =
-        serde_json::from_slice(&plain).context("Invalid decrypted Desktop pairing JSON")?;
-    if payload.v != 1 {
-        return Err(anyhow!("Unsupported pairing payload version {}", payload.v));
+    let endpoint = format!("http://{host}:{port}/api/pair/redeem-code");
+    let resp = http
+        .post(&endpoint)
+        .timeout(Duration::from_secs(6))
+        .json(&serde_json::json!({
+            "code": compact_code,
+            "deviceId": device_id,
+            "deviceName": device_name,
+            "platform": platform,
+        }))
+        .send()
+        .await
+        .with_context(|| {
+            format!("Could not reach signed-in device at {host}:{port} on your local Wi-Fi.")
+        })?;
+
+    if !resp.status().is_success() {
+        return Err(extract_error_from_response(resp).await);
     }
-    if payload.yt_cookie_header.trim().is_empty()
-        || !extract_signing_secret_present(&payload.yt_cookie_header)
-    {
-        return Err(anyhow!(
-            "Desktop pairing bundle did not contain valid YouTube Music credentials."
-        ));
+
+    let envelope: RedeemCodeResponse = resp
+        .json()
+        .await
+        .context("Signed-in device returned an invalid pairing response")?;
+    if envelope.v != 1 {
+        return Err(anyhow!("Unsupported pairing envelope version {}", envelope.v));
     }
-    Ok(payload)
+
+    let key = derive_code_key(&envelope.offer_id, &compact_code);
+    decrypt_pairing_payload(&key, &envelope.nonce, &envelope.ciphertext)
+}
+
+async fn extract_error_from_response(resp: reqwest::Response) -> anyhow::Error {
+    let body: serde_json::Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+    let msg = body
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| body.get("error").and_then(|v| v.as_str()))
+        .unwrap_or("Signed-in device rejected the pairing code.");
+    anyhow!("{msg}")
+}
+
+/// Bind a reusable UDP socket joined to the BitChord pairing multicast group on active LAN adapters.
+pub fn bind_pairing_discovery_socket(discovery_port: u16) -> Result<UdpSocket> {
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
+        .context("create UDP socket")?;
+    let _ = sock.set_reuse_address(true);
+    let _ = sock.set_nonblocking(true);
+    let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, discovery_port));
+    sock.bind(&bind_addr.into())
+        .with_context(|| format!("bind UDP port {discovery_port}"))?;
+    let _ = sock.join_multicast_v4(&PAIR_MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED);
+    for adapter in list_active_lan_adapters() {
+        let _ = sock.join_multicast_v4(&PAIR_MULTICAST_ADDR, &adapter.ip);
+    }
+    let std_sock: std::net::UdpSocket = sock.into();
+    UdpSocket::from_std(std_sock).context("wrap UDP socket in tokio")
+}
+
+/// Probe the local network for active BitChord devices displaying a pairing QR / 6-character code.
+pub async fn discover_pairing_peers(
+    discovery_port: u16,
+    timeout: Duration,
+) -> Vec<DiscoveredPairingPeer> {
+    let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)).await else {
+        return Vec::new();
+    };
+    let _ = sock.set_broadcast(true);
+
+    let mut targets: Vec<SocketAddr> = vec![
+        SocketAddr::V4(SocketAddrV4::new(PAIR_MULTICAST_ADDR, discovery_port)),
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, discovery_port)),
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, discovery_port)),
+    ];
+    for adapter in list_active_lan_adapters() {
+        let octets = adapter.ip.octets();
+        let directed = Ipv4Addr::new(octets[0], octets[1], octets[2], 255);
+        targets.push(SocketAddr::V4(SocketAddrV4::new(directed, discovery_port)));
+    }
+
+    for addr in &targets {
+        let _ = sock.send_to(PAIR_DISCOVERY_QUERY, addr).await;
+    }
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut seen_offers = HashSet::new();
+    let mut peers = Vec::new();
+    let mut buf = [0u8; 1024];
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, src))) => {
+                if let Ok(mut info) = serde_json::from_slice::<DiscoveredPairingPeer>(&buf[..n]) {
+                    if info.v != 1 || info.offer_id.trim().is_empty() || info.port == 0 {
+                        continue;
+                    }
+                    // Prefer the observed socket source IP when non-loopback or when host omitted.
+                    if info.host.trim().is_empty() || src.ip().is_loopback() {
+                        info.host = src.ip().to_string();
+                    }
+                    if seen_offers.insert(info.offer_id.clone()) {
+                        peers.push(info);
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+
+    peers
 }
 
 pub async fn check_desktop_health(
@@ -670,7 +929,7 @@ mod tests {
             spotify_sp_dc: Some("sp_dc_sample".into()),
             desktop_id: "pc-uuid-1".into(),
             desktop_name: "Abel Workstation".into(),
-            desktop_version: "1.4.2".into(),
+            desktop_version: "1.5.1".into(),
             lan_url: "http://192.168.1.42:48221".into(),
             sync_pin: "123456".into(),
             capabilities: vec!["auth".into(), "lan-sync".into(), "party".into()],
@@ -687,40 +946,29 @@ mod tests {
         let uri = view.qr_uri.expect("qr_uri");
         assert!(
             uri.len() < 180,
-            "QR URI must stay compact for quick phone scanning, got {} chars: {uri}",
+            "QR URI must stay compact for quick scanning, got {} chars: {uri}",
             uri.len()
         );
 
-        let parsed = parse_pairing_qr(&uri).expect("parse uri");
-        match parsed {
-            ParsedPairingQr::DesktopPair {
-                host,
-                port,
-                offer_id,
-                key_b64,
-                code,
-            } => {
-                assert_eq!(host, "192.168.100.123");
-                assert_eq!(port, 48221);
-                assert_eq!(offer_id, view.offer_id.unwrap());
-                assert_eq!(key_b64.len(), 43);
-                assert_eq!(code, normalize_code(&view.code.unwrap()));
-            }
-            ParsedPairingQr::OneKey { .. } => panic!("expected DesktopPair"),
-        }
+        let ParsedPairingQr::DesktopPair {
+            host,
+            port,
+            offer_id,
+            key_b64,
+            code,
+        } = parse_pairing_qr(&uri).expect("parse uri");
+        assert_eq!(host, "192.168.100.123");
+        assert_eq!(port, 48221);
+        assert_eq!(offer_id, view.offer_id.unwrap());
+        assert_eq!(key_b64.len(), 43);
+        assert_eq!(code, normalize_code(&view.code.unwrap()));
 
-        assert!(matches!(
-            parse_pairing_qr("BC1K-abc").unwrap(),
-            ParsedPairingQr::OneKey { needs_pin: false, .. }
-        ));
-        assert!(matches!(
-            parse_pairing_qr("BC1P-xyz").unwrap(),
-            ParsedPairingQr::OneKey { needs_pin: true, .. }
-        ));
+        assert!(parse_pairing_qr("BC1K-abc").is_err());
+        assert!(parse_pairing_qr("https://example.com").is_err());
     }
 
     #[tokio::test]
-    async fn end_to_end_encrypt_redeem_decrypt_and_single_use_replay_protection() {
+    async fn end_to_end_qr_and_code_redeem_discovery_and_replay_protection() {
         let dir = std::env::temp_dir().join(format!(
             "bitchord-pair-e2e-{}",
             std::process::id()
@@ -735,12 +983,14 @@ mod tests {
             Arc::new(|_| {}),
             Arc::new(move |rec| paired_cb.lock().push(rec)),
         );
-        let status = sync.start(None).await.expect("start sync server");
+        let status = sync.start_with_discovery(None, Some(0)).await.expect("start sync server");
         let port = status.port.expect("port");
+        let udp_port = sync.discovery_port().expect("udp discovery port");
         let mut payload = sample_payload();
         payload.lan_url = format!("http://127.0.0.1:{port}");
         payload.sync_pin = status.sync_pin.clone();
 
+        // 1. QR offer redeem + replay protection
         let view = sync
             .pairing()
             .create_offer(&payload, "127.0.0.1", port, true)
@@ -751,10 +1001,13 @@ mod tests {
             offer_id,
             key_b64,
             code,
-        } = parse_pairing_qr(view.qr_uri.as_deref().unwrap()).expect("parse")
-        else {
-            panic!("expected DesktopPair");
-        };
+        } = parse_pairing_qr(view.qr_uri.as_deref().unwrap()).expect("parse");
+
+        let discovered = discover_pairing_peers(udp_port, Duration::from_millis(350)).await;
+        assert!(
+            discovered.iter().any(|p| p.offer_id == offer_id && p.port == port),
+            "expected UDP discovery to announce active offer on {udp_port}: {discovered:?}"
+        );
 
         let http = reqwest::Client::new();
         let redeemed = redeem_desktop_pairing(
@@ -778,7 +1031,7 @@ mod tests {
         assert_eq!(paired[0].platform, "android");
         drop(paired);
 
-        // Single-use guarantee: second redeem must fail.
+        // Single-use guarantee: second QR redeem must fail.
         let replay = redeem_desktop_pairing(
             &http,
             &host,
@@ -792,6 +1045,38 @@ mod tests {
         )
         .await;
         assert!(replay.is_err());
+
+        // 2. 6-character code-only redeem over HTTP + single-use guarantee
+        let view2 = sync
+            .pairing()
+            .create_offer(&payload, "127.0.0.1", port, true)
+            .expect("create offer 2");
+        let code2 = view2.code.expect("code2");
+
+        let redeemed_by_code = redeem_pairing_by_code(
+            &http,
+            "127.0.0.1",
+            port,
+            &code2,
+            "desktop-device-2",
+            "Bedroom PC",
+            "windows",
+        )
+        .await
+        .expect("redeem by 6-char code ok");
+        assert_eq!(redeemed_by_code, payload);
+
+        let code_replay = redeem_pairing_by_code(
+            &http,
+            "127.0.0.1",
+            port,
+            &code2,
+            "desktop-device-3",
+            "Replay",
+            "windows",
+        )
+        .await;
+        assert!(code_replay.is_err());
 
         // Health endpoint works with the transferred sync_pin.
         let health = check_desktop_health(&http, &redeemed.lan_url, &redeemed.sync_pin).await;

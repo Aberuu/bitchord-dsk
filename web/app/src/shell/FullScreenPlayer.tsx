@@ -36,6 +36,7 @@ import { MixWindowHighlight, NerdStats } from './NerdStats';
 import { albumPageFor } from './nowPlayingLinks';
 import { UpNext } from './UpNext';
 import { useScrubber } from './useScrubber';
+import { useVolumeWheel } from './useVolumeWheel';
 import { VideoQuality } from './VideoQuality';
 
 function useBrowserFullScreen(): boolean {
@@ -114,16 +115,27 @@ function Transport() {
   );
 }
 
-function HorizontalVolumeBar() {
+const horizontalVolumeSlider = [
+  'mx-0 block h-4 flex-1 appearance-none bg-transparent',
+  '[&::-webkit-slider-runnable-track]:h-1.5 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
+  '[&::-moz-range-track]:h-1.5 [&::-moz-range-track]:rounded-full [&::-moz-range-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
+  '[&::-webkit-slider-thumb]:-mt-[4px] [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)]',
+  '[&::-moz-range-thumb]:size-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)]',
+].join(' ');
+
+function HorizontalVolumeBar({ onStep }: { onStep?: () => void }) {
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
   const { setVolume, toggleMute } = usePlayer.getState();
   const { lockVolume } = useBitPerfectUi();
   const level = muted ? 0 : volume;
   const displayLevel = lockVolume ? 1 : level;
+  const percent = Math.round(displayLevel * 100);
+  const wheelRef = useVolumeWheel<HTMLDivElement>(onStep);
 
   return (
     <div
+      ref={wheelRef}
       className={`mt-3 flex items-center gap-2.5 ${lockVolume ? 'opacity-40' : ''}`}
       aria-disabled={lockVolume || undefined}
       title={lockVolume ? 'Volume is bypassed in Bit-Perfect (WASAPI Exclusive) mode' : undefined}
@@ -147,12 +159,12 @@ function HorizontalVolumeBar() {
         value={displayLevel}
         disabled={lockVolume}
         aria-label={lockVolume ? 'Volume bypassed in Bit-Perfect mode' : 'Volume'}
+        aria-valuetext={`${percent}%`}
+        style={{ '--fill': `${percent}%` } as React.CSSProperties}
         onChange={(e) => {
           if (!lockVolume) setVolume(Number(e.currentTarget.value));
         }}
-        className={`h-1.5 flex-1 appearance-none rounded-full bg-white/22 accent-white ${
-          lockVolume ? 'cursor-not-allowed' : 'cursor-pointer'
-        }`}
+        className={`${horizontalVolumeSlider} ${lockVolume ? 'cursor-not-allowed' : 'cursor-pointer'}`}
       />
       <button
         type="button"
@@ -550,7 +562,7 @@ export function FullScreenPlayer({
 
           <Scrubber />
           <Transport />
-          <HorizontalVolumeBar />
+          <HorizontalVolumeBar onStep={wake} />
         </section>
 
         {showLyrics && (

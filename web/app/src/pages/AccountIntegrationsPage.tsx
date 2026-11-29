@@ -5,7 +5,7 @@ import { SiApplemusic, SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { SubpageHeader } from '@/components/SubpageHeader';
 import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
-import { OneKeySessionSection } from '@/desktop/OneKeySessionSection';
+import { DevicePairingSection } from '@/desktop/DevicePairingSection';
 import { useDiscord } from '@/extension/useDiscord';
 import { useExtension } from '@/extension/useExtension';
 import { useYtAuth } from '@/extension/useYtAuth';
@@ -206,9 +206,11 @@ function ScrobblingSection() {
 }
 
 export default function AccountIntegrationsPage() {
-  const preview1Key = typeof window !== 'undefined' && window.location.hash === '#preview-1key';
+  const previewPairing =
+    typeof window !== 'undefined' &&
+    (window.location.hash === '#preview-pairing' || window.location.hash === '#preview-1key');
   const desktop = isTauriDesktop();
-  const effectiveDesktop = desktop || preview1Key;
+  const effectiveDesktop = desktop || previewPairing;
   const extension = useExtension();
   const yt = useYtAuth();
   const discord = useDiscord();
@@ -275,10 +277,10 @@ export default function AccountIntegrationsPage() {
           <CanvasToggle />
         </section>
 
-        <OneKeySessionSection
+        <DevicePairingSection
           desktop={effectiveDesktop}
-          ytSignedIn={(yt.state === 'ready' && yt.auth.signedIn) || preview1Key}
-          preview={preview1Key}
+          ytSignedIn={(yt.state === 'ready' && yt.auth.signedIn) || previewPairing}
+          preview={previewPairing}
         />
 
         {desktop && <ScrobblingSection />}

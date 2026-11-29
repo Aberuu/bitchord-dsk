@@ -21,7 +21,7 @@ export function sanitizePairingCode(raw: string | null | undefined): string {
 export function extractPairingCodeInput(raw: string | null | undefined): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
-  const queryMatch = /[?&]code=([a-z0-9-]+)/i.exec(trimmed);
+  const queryMatch = /[?&](?:code|c)=([a-z0-9-]+)/i.exec(trimmed);
   return sanitizePairingCode(queryMatch?.[1] ?? trimmed);
 }
 
@@ -58,6 +58,8 @@ interface PairingCodeBoxesProps {
   readOnly?: boolean;
   /** Disable all interactive inputs. */
   disabled?: boolean;
+  /** Accessible group ID (`id` attribute on the `role="group"` container). */
+  groupId?: string;
   /** Accessible group label describing the code boxes. */
   ariaLabel?: string;
   /** Optional wrapper classes. */
@@ -78,7 +80,7 @@ const DASH_CLASS =
 
 /**
  * 6-character pairing/OTP box group split into two triplets with a `-` divider (`XXX-XXX`).
- * Supports read-only display (`QuickSignInModal`) and multi-slot keyboard/paste input (`OneKeySessionSection`).
+ * Supports read-only display and multi-slot keyboard/paste OTP entry.
  */
 export function PairingCodeBoxes({
   value,
@@ -86,6 +88,7 @@ export function PairingCodeBoxes({
   onPasteRaw,
   readOnly = false,
   disabled = false,
+  groupId,
   ariaLabel,
   className = '',
 }: PairingCodeBoxesProps) {
@@ -93,8 +96,7 @@ export function PairingCodeBoxes({
   const [slots, setSlots] = useState<string[]>(() => slotsFromCompact(externalCompact));
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
-  // Sync external programmatic updates (URL paste autofill or form reset) while
-  // preserving sparse cursor placements while the user edits out of order.
+  // Sync external updates (autofill or reset) while keeping sparse user cursor slots stable.
   useEffect(() => {
     if (externalCompact !== slots.join('')) {
       setSlots(slotsFromCompact(externalCompact));
@@ -218,9 +220,10 @@ export function PairingCodeBoxes({
 
     return (
       <div
+        id={groupId}
         role="group"
         aria-label={groupLabel}
-        className={`inline-flex max-w-full flex-nowrap items-center justify-center gap-1.5 ${className}`}
+        className={`inline-flex max-w-full flex-nowrap items-center justify-center gap-1 sm:gap-1.5 ${className}`}
       >
         {displaySlots.map((char, index) => (
           <span key={index} className="contents">
@@ -244,9 +247,10 @@ export function PairingCodeBoxes({
 
   return (
     <div
+      id={groupId}
       role="group"
       aria-label={ariaLabel ?? '6-character pairing code'}
-      className={`inline-flex max-w-full flex-nowrap items-center justify-center gap-1.5 ${className}`}
+      className={`inline-flex max-w-full flex-nowrap items-center justify-center gap-1 sm:gap-1.5 ${className}`}
     >
       {slots.map((char, index) => (
         <span key={index} className="contents">

@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { desktopApi, type DesktopSessionMeta, type QuickLoginStatus } from '@/desktop/tauriBridge';
+import { desktopApi, type DesktopSessionMeta } from '@/desktop/tauriBridge';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { ytAuthQueryKey } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
@@ -12,24 +12,23 @@ import { QuickSignInModal } from './QuickSignInModal';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function setControlValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+function setControlValue(el: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
   setter?.call(el, value);
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function makeQuickStatus(keepSignedIn = false): QuickLoginStatus {
-  return {
-    active: true,
-    code: '482-910',
-    pairId: 'pair-test-1',
-    qrUrl: 'http://192.168.1.42:47923/quick-login?code=482-910',
-    lanIp: '192.168.1.42',
-    port: 47923,
-    expiresAtMs: Date.now() + 300_000,
-    keepSignedIn,
+function pasteText(target: Element, text: string): void {
+  const ev = new Event('paste', { bubbles: true, cancelable: true }) as unknown as ClipboardEvent & {
+    clipboardData: { items: DataTransferItem[]; getData: (type: string) => string };
   };
+  Object.defineProperty(ev, 'clipboardData', {
+    value: {
+      items: [],
+      getData: (type: string) => (type === 'text' || type === 'text/plain' ? text : ''),
+    },
+  });
+  target.dispatchEvent(ev);
 }
 
 function seedSignedOutState(): void {
@@ -65,18 +64,7 @@ describe('QuickSignInModal', () => {
       quickSignInRemindedThisRun: false,
       mandatoryUpdateLocked: false,
     });
-    vi.spyOn(desktopApi, 'onQuickLoginCompleted').mockResolvedValue(() => {});
     vi.spyOn(desktopApi, 'onSessionMetaChanged').mockResolvedValue(() => {});
-    vi.spyOn(desktopApi, 'authQuickLoginStop').mockResolvedValue({
-      active: false,
-      code: null,
-      pairId: null,
-      qrUrl: null,
-      lanIp: null,
-      port: null,
-      expiresAtMs: null,
-      keepSignedIn: false,
-    });
   });
 
   afterEach(() => {
@@ -91,9 +79,25 @@ describe('QuickSignInModal', () => {
     vi.restoreAllMocks();
   });
 
-  it('auto-opens for first-run signed-out user, defaults to Temporary session, toggles to Keep me signed in, and renders QR + code', async () => {
-    const startSpy = vi.spyOn(desktopApi, 'authQuickLoginStart').mockResolvedValue(makeQuickStatus(false));
-    const setKeepSpy = vi.spyOn(desktopApi, 'authQuickLoginSetKeep').mockResolvedValue(makeQuickStatus(true));
+  it('auto-opens with 6-Digit Code input boxes (no random code display or 1-Key tokens), submits authSignInWithCode, and honors Keep me signed in checklist', async () => {
+    const signInCodeSpy = vi.spyOn(desktopApi, 'authSignInWithCode').mockResolvedValue({
+      auth: {
+        browserSignedIn: true,
+        connected: true,
+        signedIn: true,
+        accounts: [],
+        active: {
+          id: 'ch-1',
+          name: 'Demo Listener',
+          handle: '@demo',
+          avatarUrl: null,
+          brand: false,
+          authUser: '0',
+        },
+        problem: null,
+      },
+      persistence: 'persistent',
+    });
 
     const meta: DesktopSessionMeta = {
       persistence: 'signed_out',
@@ -104,7 +108,7 @@ describe('QuickSignInModal', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
-          <QuickSignInModal forceDesktop initialSessionMeta={meta} initialQuickLogin={makeQuickStatus(false)} />
+          <QuickSignInModal forceDesktop initialSessionMeta={meta} />
         </QueryClientProvider>,
       );
     });
@@ -112,38 +116,54 @@ describe('QuickSignInModal', () => {
     const dialog = host.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain('Sign in to BitChord');
+    expect(dialog?.textContent).not.toContain('1-Key Session');
+    expect(dialog?.textContent).not.toContain('BC1K-');
+    expect(dialog?.textContent).not.toContain('Copy link');
+    expect(dialog?.querySelectorAll('.ring-key')).toHaveLength(0);
 
-    const radios = Array.from(host.querySelectorAll('[role="radio"]'));
-    expect(radios[0]?.textContent).toContain('Temporary session');
-    expect(radios[0]?.getAttribute('aria-checked')).toBe('true');
-    expect(radios[1]?.textContent).toContain('Keep me signed in');
-    expect(radios[1]?.getAttribute('aria-checked')).toBe('false');
+    const codeInputs = Array.from(
+      host.querySelectorAll('#signin-code-input input[data-slot-index]'),
+    ) as HTMLInputElement[];
+    expect(codeInputs).toHaveLength(6);
+    expect(codeInputs.every((i) => i.value === '')).toBe(true);
 
-    expect(host.querySelector('svg[role="img"]')).not.toBeNull();
-    expect(dialog?.textContent).toContain('482-910');
-    const codeGroup = host.querySelector('[role="group"][aria-label="Pairing code 482-910"]');
-    expect(codeGroup).not.toBeNull();
-    expect(Array.from(codeGroup!.querySelectorAll('[data-slot-index]')).map((el) => el.textContent)).toEqual([
-      '4',
-      '8',
-      '2',
-      '9',
-      '1',
-      '0',
-    ]);
-    expect(codeGroup?.textContent).toBe('482-910');
-    expect(startSpy).toHaveBeenCalledTimes(0);
+    const checkbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox).not.toBeNull();
+    expect(checkbox.checked).toBe(false);
+
+    const googleBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Sign in with Google'),
+    ) as HTMLButtonElement;
+    expect(
+      Boolean(googleBtn.compareDocumentPosition(checkbox) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
 
     await act(async () => {
-      (radios[1] as HTMLButtonElement).click();
+      setControlValue(codeInputs[0]!, '7');
+      setControlValue(codeInputs[1]!, 'K');
+      setControlValue(codeInputs[2]!, '4');
+      setControlValue(codeInputs[3]!, '9');
+      setControlValue(codeInputs[4]!, 'M');
+      setControlValue(codeInputs[5]!, 'P');
+      checkbox.click();
     });
 
-    expect(radios[1]?.getAttribute('aria-checked')).toBe('true');
-    expect(setKeepSpy).toHaveBeenCalledWith(true);
+    expect(checkbox.checked).toBe(true);
+
+    const submitBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Sign In with Code'),
+    ) as HTMLButtonElement;
+
+    await act(async () => {
+      submitBtn.click();
+    });
+
+    expect(signInCodeSpy).toHaveBeenCalledWith('7K4-9MP', true);
+    expect(useUi.getState().quickSignInOpen).toBe(false);
   });
 
-  it('reveals PIN field automatically when pasting a BC1P- key and calls authUnlockWithOneKey', async () => {
-    const unlockSpy = vi.spyOn(desktopApi, 'authUnlockWithOneKey').mockResolvedValue({
+  it('switches to Scan QR tab, exposes camera & QR image upload, and calls authSignInWithQr on QR payload paste', async () => {
+    const signInQrSpy = vi.spyOn(desktopApi, 'authSignInWithQr').mockResolvedValue({
       auth: {
         browserSignedIn: true,
         connected: true,
@@ -151,8 +171,8 @@ describe('QuickSignInModal', () => {
         accounts: [],
         active: {
           id: 'ch-1',
-          name: 'Demo Listener',
-          handle: '@demo',
+          name: 'QR Listener',
+          handle: '@qr',
           avatarUrl: null,
           brand: false,
           authUser: '0',
@@ -170,43 +190,31 @@ describe('QuickSignInModal', () => {
           <QuickSignInModal
             forceDesktop
             initialSessionMeta={{ persistence: 'signed_out', source: null, skipSignInPrompt: true }}
-            initialQuickLogin={makeQuickStatus(false)}
           />
         </QueryClientProvider>,
       );
     });
 
-    const keyTab = Array.from(host.querySelectorAll('[role="tab"]')).find((el) =>
-      el.textContent?.includes('1-Key Session'),
+    const qrTab = Array.from(host.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('Scan QR'),
     ) as HTMLButtonElement;
 
     await act(async () => {
-      keyTab.click();
+      qrTab.click();
     });
 
-    expect(host.querySelector('#one-key-pin-input')).toBeNull();
+    const panel = host.querySelector('[role="tabpanel"][aria-label="Scan QR code sign-in"]');
+    expect(panel).not.toBeNull();
+    expect(panel?.textContent).toContain('Use Camera');
+    expect(panel?.textContent).toContain('Choose QR Image');
 
-    const textarea = host.querySelector('#one-key-input') as HTMLTextAreaElement;
+    const qrUri =
+      'bitchord://pair?v=1&h=192.168.1.42&p=48221&id=offer123&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&c=7K49MP';
     await act(async () => {
-      setControlValue(textarea, 'BC1P-encrypted-token-example');
+      pasteText(panel!, qrUri);
     });
 
-    const pinInput = host.querySelector('#one-key-pin-input') as HTMLInputElement;
-    expect(pinInput).not.toBeNull();
-
-    await act(async () => {
-      setControlValue(pinInput, '4321');
-    });
-
-    const submitBtn = Array.from(host.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Unlock & Sign In'),
-    ) as HTMLButtonElement;
-
-    await act(async () => {
-      submitBtn.click();
-    });
-
-    expect(unlockSpy).toHaveBeenCalledWith('BC1P-encrypted-token-example', '4321', false);
+    expect(signInQrSpy).toHaveBeenCalledWith(qrUri, false);
     expect(useUi.getState().quickSignInOpen).toBe(false);
   });
 
@@ -225,7 +233,6 @@ describe('QuickSignInModal', () => {
           <QuickSignInModal
             forceDesktop
             initialSessionMeta={{ persistence: 'signed_out', source: null, skipSignInPrompt: true }}
-            initialQuickLogin={makeQuickStatus(false)}
           />
         </QueryClientProvider>,
       );
@@ -243,7 +250,6 @@ describe('QuickSignInModal', () => {
     expect(useUi.getState().quickSignInRemindedThisRun).toBe(true);
     expect(skipSpy).not.toHaveBeenCalled();
 
-    // Re-open manually and click Continue without signing in.
     await act(async () => {
       useUi.getState().setQuickSignInOpen(true);
     });

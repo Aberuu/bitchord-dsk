@@ -100,32 +100,9 @@ export interface DesktopSessionMeta {
   skipSignInPrompt: boolean;
 }
 
-export interface GeneratedOneKey {
-  key: string;
-  hasPin: boolean;
-  expiresAtMs: number | null;
-  includeSpotify: boolean;
-}
-
-export interface UnlockWithOneKeyResult {
+export interface PairSignInResult {
   auth: ResultOf<'yt.authState'>;
   persistence: DesktopSessionPersistence;
-}
-
-export interface QuickLoginStatus {
-  active: boolean;
-  code: string | null;
-  pairId: string | null;
-  qrUrl: string | null;
-  lanIp: string | null;
-  port: number | null;
-  expiresAtMs: number | null;
-  keepSignedIn: boolean;
-}
-
-export interface QuickLoginCompletedEvent {
-  accountName: string;
-  keepSignedIn: boolean;
 }
 
 export interface DesktopPairingOfferView {
@@ -630,35 +607,10 @@ export const desktopApi = {
     invoke<DesktopSessionMeta>('auth_set_skip_sign_in_prompt', { skip }),
   authPromoteTemporarySession: () =>
     invoke<DesktopSessionMeta>('auth_promote_temporary_session'),
-  authGenerateOneKey: (
-    includeSpotify: boolean,
-    ttlMinutes?: number | null,
-    pin?: string | null,
-  ) =>
-    invoke<GeneratedOneKey>('auth_generate_one_key', {
-      includeSpotify,
-      ttlMinutes: ttlMinutes ?? null,
-      pin: pin ?? null,
-    }),
-  authUnlockWithOneKey: (key: string, pin: string | null, keepSignedIn: boolean) =>
-    invoke<UnlockWithOneKeyResult>('auth_unlock_with_one_key', {
-      key,
-      pin,
-      keepSignedIn,
-    }),
-  authQuickLoginStart: (keepSignedIn: boolean) =>
-    invoke<QuickLoginStatus>('auth_quick_login_start', { keepSignedIn }),
-  authQuickLoginSetKeep: (keepSignedIn: boolean) =>
-    invoke<QuickLoginStatus>('auth_quick_login_set_keep', { keepSignedIn }),
-  authQuickLoginStop: () => invoke<QuickLoginStatus>('auth_quick_login_stop'),
-  authQuickLoginApprovePeer: (peerUrl: string, code: string, includeSpotify: boolean) =>
-    invoke<string>('auth_quick_login_approve_peer', {
-      peerUrl,
-      code,
-      includeSpotify,
-    }),
-  onQuickLoginCompleted: (listener: (ev: QuickLoginCompletedEvent) => void) =>
-    listen<QuickLoginCompletedEvent>('auth://quick-login-completed', (ev) => listener(ev.payload)),
+  authSignInWithCode: (code: string, keepSignedIn: boolean) =>
+    invoke<PairSignInResult>('auth_sign_in_with_code', { code, keepSignedIn }),
+  authSignInWithQr: (qrUri: string, keepSignedIn: boolean) =>
+    invoke<PairSignInResult>('auth_sign_in_with_qr', { qrUri, keepSignedIn }),
   onSessionMetaChanged: (listener: () => void) =>
     listen<Record<string, unknown>>('auth://session-meta-changed', () => listener()),
   setMinimizeToTray: (enabled: boolean) => invoke<boolean>('set_minimize_to_tray', { enabled }),

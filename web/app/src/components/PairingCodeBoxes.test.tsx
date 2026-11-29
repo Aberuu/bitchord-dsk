@@ -40,11 +40,11 @@ describe('PairingCodeBoxes', () => {
     vi.restoreAllMocks();
   });
 
-  it('normalizes and formats 6-character pairing codes and quick-login URLs', () => {
+  it('normalizes and formats 6-character pairing codes and QR URLs', () => {
     expect(formatPairingCode('shd7j6')).toBe('SHD-7J6');
     expect(formatPairingCode('482-910')).toBe('482-910');
     expect(formatPairingCode('abc')).toBe('ABC');
-    expect(extractPairingCodeInput('http://192.168.1.42:47923/quick-login?code=shd-7j6')).toBe('SHD7J6');
+    expect(extractPairingCodeInput('bitchord://pair?v=1&c=7k49mp')).toBe('7K49MP');
   });
 
   it('renders 6 read-only character boxes separated 3 + "-" + 3', async () => {
@@ -78,7 +78,7 @@ describe('PairingCodeBoxes', () => {
       root.render(
         <PairingCodeBoxes
           value=""
-          ariaLabel="Peer 6-character code"
+          ariaLabel="6-character pairing code"
           onChange={onChange}
           onPasteRaw={onPasteRaw}
         />,
@@ -108,11 +108,10 @@ describe('PairingCodeBoxes', () => {
     expect(document.activeElement).toBe(inputs[4]);
     expect(onChange).toHaveBeenLastCalledWith('SHD-7');
 
-    // Empty slot Backspace steps back across the dash and clears slot 2 ('D').
+    // First Backspace clears slot 3 ('7'); second Backspace moves to slot 2 ('D') and clears it.
     await act(async () => {
       inputs[3]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
     });
-    // First Backspace clears slot 3 ('7'); second Backspace moves to slot 2 ('D') and clears it.
     expect(onChange).toHaveBeenLastCalledWith('SHD');
     await act(async () => {
       inputs[3]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
@@ -127,12 +126,12 @@ describe('PairingCodeBoxes', () => {
     expect(document.activeElement).toBe(inputs[3]);
 
     // Pasting a full formatted code fills all 6 boxes regardless of source focus index.
-    const urlPayload = 'http://192.168.1.10:47923/quick-login?code=482-910';
+    const urlPayload = 'SHD-7J6';
     await act(async () => {
       pasteIntoSlot(inputs[4]!, urlPayload);
     });
     expect(onPasteRaw).toHaveBeenCalledWith(urlPayload);
-    expect(onChange).toHaveBeenLastCalledWith('482-910');
-    expect(inputs.map((i) => i.value)).toEqual(['4', '8', '2', '9', '1', '0']);
+    expect(onChange).toHaveBeenLastCalledWith('SHD-7J6');
+    expect(inputs.map((i) => i.value)).toEqual(['S', 'H', 'D', '7', 'J', '6']);
   });
 });
