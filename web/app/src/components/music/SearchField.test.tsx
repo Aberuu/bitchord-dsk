@@ -70,10 +70,16 @@ describe('SearchField', () => {
 
     const input = host.querySelector<HTMLInputElement>('input[data-music-search="true"]')!;
     expect(input).toBeTruthy();
+    expect(input.className).toContain('glass-search-pill');
+    expect(input.className).not.toContain('bg-page');
 
     act(() => {
       input.focus();
     });
+
+    const listbox = host.querySelector('[role="listbox"]')!;
+    expect(listbox.className).toContain('glass-search-dropdown');
+    expect(listbox.className).toContain('border-vibrant-divider/80');
 
     const options = Array.from(host.querySelectorAll<HTMLLIElement>('[role="listbox"] [role="option"]'));
     expect(options.map((el) => el.textContent?.trim())).toEqual([

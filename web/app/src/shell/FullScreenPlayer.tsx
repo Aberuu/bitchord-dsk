@@ -384,14 +384,14 @@ export function FullScreenPlayer({
       )}
       {fullScreenSearchOpen && !exiting && (
         <div
-          className="fixed inset-0 z-20 flex items-start justify-center bg-black/50 px-4 pt-[min(14vh,96px)] [backdrop-filter:blur(8px)]"
+          className="fixed inset-0 z-20 flex items-start justify-center px-4 pt-[min(14vh,96px)] before:pointer-events-none before:absolute before:inset-0 before:-z-1 before:bg-black/40 before:[backdrop-filter:blur(10px)]"
           onMouseDown={(e) => {
             if (e.target !== e.currentTarget) return;
             setFullScreenSearchOpen(false);
             close.current?.focus({ preventScroll: true });
           }}
         >
-          <div className="glass-menu w-[min(520px,100%)] rounded-[18px] p-3">
+          <div className="w-[min(520px,100%)]">
             <SearchField
               initial=""
               autoFocus

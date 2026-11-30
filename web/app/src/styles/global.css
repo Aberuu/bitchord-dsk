@@ -275,6 +275,25 @@
   }
 }
 
+/* Liquid Glass surfaces dedicated to the floating search pill and scrollable suggestions listbox. */
+@utility glass-search-pill {
+  background-color: var(--searchInputBackground);
+  backdrop-filter: var(--searchPillBackdropFilter);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / var(--searchGlassHighlight, 0.11)),
+    0 4px 16px var(--glassMaterialShadowColor);
+}
+
+@utility glass-search-dropdown {
+  background-color: var(--searchDropdownBackground);
+  background-image: linear-gradient(180deg, rgb(255 255 255 / var(--searchGlassSheen, 0.06)) 0%, transparent 40%);
+  backdrop-filter: var(--searchDropdownBackdropFilter);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / var(--searchGlassHighlight, 0.11)),
+    0 16px 42px var(--dialogShadowColor),
+    0 4px 12px var(--glassMaterialShadowColor);
+}
+
 /* Contextual menus (right-click & 3-dot): Liquid Glass layers matching glass-pill. */
 @utility glass-menu {
   isolation: isolate;

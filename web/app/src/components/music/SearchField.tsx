@@ -94,13 +94,13 @@ export function SearchField({
           pick(active >= 0 ? options[active] : undefined);
         }}
       >
-        <Search size={15} strokeWidth={2.4} className="pointer-events-none absolute left-2.5 text-secondary" aria-hidden="true" />
+        <Search size={15} strokeWidth={2.4} className="pointer-events-none absolute left-2.5 z-1 text-secondary" aria-hidden="true" />
         <input
           ref={input}
           data-music-search="true"
           data-fullscreen-search={fullScreen ? 'true' : undefined}
           aria-keyshortcuts="Control+k Meta+k"
-          className={`h-[38px] w-full rounded-pill border border-search-border bg-page pt-1.5 pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden ${value ? 'pr-[30px]' : 'pr-[30px] sm:pr-[64px]'}`}
+          className={`h-[38px] w-full rounded-pill border border-search-border glass-search-pill pt-1.5 pb-[5px] pl-7 type-body text-primary transition-[border-color,background-color] duration-150 placeholder:text-tertiary focus:border-tertiary [&::-webkit-search-cancel-button]:hidden ${value ? 'pr-[30px]' : 'pr-[30px] sm:pr-[64px]'}`}
           type="search"
           value={value}
           placeholder="Artists, Songs, Lyrics, and More"
@@ -138,7 +138,7 @@ export function SearchField({
         {!value && (
           <kbd
             aria-hidden="true"
-            className="pointer-events-none absolute right-2.5 hidden select-none items-center rounded-[5px] border border-search-border bg-quinary px-1.5 py-0.5 font-sans text-[11px] leading-none font-medium text-tertiary sm:inline-flex"
+            className="pointer-events-none absolute right-2.5 z-1 hidden select-none items-center rounded-[5px] border border-search-border bg-quinary px-1.5 py-0.5 font-sans text-[11px] leading-none font-medium text-tertiary sm:inline-flex"
           >
             {shortcutLabel}
           </kbd>
@@ -146,7 +146,7 @@ export function SearchField({
         {value && (
           <button
             type="button"
-            className="absolute right-[9px] grid size-4 place-items-center rounded-full bg-tertiary text-page"
+            className="absolute right-[9px] z-1 grid size-4 place-items-center rounded-full bg-tertiary text-page"
             aria-label="Clear"
             onClick={() => {
               setValue('');
@@ -161,7 +161,7 @@ export function SearchField({
         // The dropdown: glass suggestions starting with playable songs, then query completions below.
         <ul
           id={listId}
-          className={`absolute top-[calc(100%+4px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] ${dropdownClassName ?? 'w-[min(360px,100%)]'} overflow-y-auto rounded-[14px] border border-vibrant-divider/80 bg-thick-material py-1.5 shadow-[0_16px_42px_var(--dialogShadowColor),0_4px_12px_var(--glassMaterialShadowColor)] [backdrop-filter:blur(40px)_saturate(2.2)] scrollbar-compact`}
+          className={`absolute top-[calc(100%+4px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] ${dropdownClassName ?? 'w-[min(360px,100%)]'} overflow-y-auto rounded-[14px] border border-vibrant-divider/80 glass-search-dropdown py-1.5 scrollbar-compact`}
           role="listbox"
         >
           {options.map((option, i) => {
