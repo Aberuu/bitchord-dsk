@@ -503,8 +503,9 @@ describe('useKeyboardShortcuts Ctrl+K', () => {
     seekSpy.mockRestore();
   });
 
-  it('toggles playback once on Space, suppresses repeat toggle and page scroll, and guards interactive focus and overlays', () => {
+  it('reserves Space strictly for Play/Pause outside text fields while keeping Enter interactive', () => {
     const toggleSpy = vi.spyOn(usePlayer.getState(), 'togglePlay').mockImplementation(() => {});
+    const seekSpy = vi.spyOn(usePlayer.getState(), 'seek').mockImplementation(() => {});
     usePlayer.setState({
       nowPlaying: {
         videoId: 'v1',
@@ -516,6 +517,7 @@ describe('useKeyboardShortcuts Ctrl+K', () => {
         stream: null,
       },
       status: 'playing',
+      volume: 0.5,
     });
 
     act(() => {
@@ -537,66 +539,190 @@ describe('useKeyboardShortcuts Ctrl+K', () => {
     expect(repeatSpace.defaultPrevented).toBe(true);
     expect(toggleSpy).toHaveBeenCalledTimes(1);
 
-    // IME composition Space does not toggle playback.
+    // IME composition and modified Space shortcuts are left alone.
     const composingSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, isComposing: true });
+    const altSpace = new KeyboardEvent('keydown', { key: ' ', altKey: true, bubbles: true, cancelable: true });
+    const ctrlSpace = new KeyboardEvent('keydown', { key: ' ', ctrlKey: true, bubbles: true, cancelable: true });
     act(() => {
       window.dispatchEvent(composingSpace);
+      window.dispatchEvent(altSpace);
+      window.dispatchEvent(ctrlSpace);
     });
     expect(composingSpace.defaultPrevented).toBe(false);
+    expect(altSpace.defaultPrevented).toBe(false);
+    expect(ctrlSpace.defaultPrevented).toBe(false);
     expect(toggleSpy).toHaveBeenCalledTimes(1);
 
-    // FullScreenPlayer ([data-full-screen]) still accepts Space when search overlay is closed.
+    // FullScreenPlayer ([data-full-screen]) toggles on Space even when Close/Fullscreen button holds focus.
     const fullScreenDialog = document.createElement('div');
     fullScreenDialog.setAttribute('role', 'dialog');
     fullScreenDialog.setAttribute('data-full-screen', '');
+    const fsCloseBtn = document.createElement('button');
+    fsCloseBtn.type = 'button';
+    const fsCloseClickSpy = vi.fn();
+    fsCloseBtn.addEventListener('click', fsCloseClickSpy);
+    fullScreenDialog.appendChild(fsCloseBtn);
     document.body.appendChild(fullScreenDialog);
+    const spaceOnFsClose = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
     act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      fsCloseBtn.focus();
+      fsCloseBtn.dispatchEvent(spaceOnFsClose);
       window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, repeat: true }));
     });
+    expect(spaceOnFsClose.defaultPrevented).toBe(true);
+    expect(fsCloseClickSpy).not.toHaveBeenCalled();
     expect(toggleSpy).toHaveBeenCalledTimes(2);
+    fsCloseBtn.blur();
 
-    // In-fullscreen search overlay blocks bare Space toggle.
+    // In-fullscreen search overlay blocks Space playback; search <input> keeps Space typing.
     act(() => {
       useUi.setState({ fullScreenSearchOpen: true });
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
     });
+    const fsInput = host.querySelector<HTMLInputElement>('input[data-fullscreen-search="true"]')!;
+    const spaceOnFsSearchBtn = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    const spaceInFsInput = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    act(() => {
+      fsCloseBtn.focus();
+      fsCloseBtn.dispatchEvent(spaceOnFsSearchBtn);
+      fsCloseBtn.blur();
+      fsInput.focus();
+      fsInput.dispatchEvent(spaceInFsInput);
+      fsInput.blur();
+    });
+    expect(spaceOnFsSearchBtn.defaultPrevented).toBe(true);
+    expect(spaceInFsInput.defaultPrevented).toBe(false);
     expect(toggleSpy).toHaveBeenCalledTimes(2);
     act(() => {
       useUi.setState({ fullScreenSearchOpen: false });
     });
     fullScreenDialog.remove();
 
-    // Blocking modal dialog prevents background Space toggle.
+    // Blocking modal dialog blocks Space playback while still preventing Space button activation.
     const blockingModal = document.createElement('div');
     blockingModal.setAttribute('role', 'dialog');
+    const modalBtn = document.createElement('button');
+    modalBtn.type = 'button';
+    blockingModal.appendChild(modalBtn);
     document.body.appendChild(blockingModal);
+    const spaceInModal = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
     act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      modalBtn.focus();
+      modalBtn.dispatchEvent(spaceInModal);
+      modalBtn.blur();
     });
+    expect(spaceInModal.defaultPrevented).toBe(true);
     expect(toggleSpy).toHaveBeenCalledTimes(2);
     blockingModal.remove();
 
-    // Focused button/role widgets skip Space even if keydown is dispatched on window.
-    const btn = host.querySelector<HTMLButtonElement>('[data-testid="go-search"]')!;
+    // Focused buttons (e.g. Maximize), links, tabs, radios, and custom sliders toggle playback and prevent default.
+    const maxBtn = document.createElement('button');
+    maxBtn.type = 'button';
+    maxBtn.setAttribute('aria-label', 'Maximize window');
+    const link = document.createElement('a');
+    link.href = '#test';
     const tabWidget = document.createElement('div');
     tabWidget.setAttribute('role', 'tab');
     tabWidget.tabIndex = 0;
-    host.appendChild(tabWidget);
-    const spaceOnFocusedBtn = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-    const spaceOnTab = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-    act(() => {
-      btn.focus();
-      window.dispatchEvent(spaceOnFocusedBtn);
-      btn.blur();
-      tabWidget.focus();
-      tabWidget.dispatchEvent(spaceOnTab);
-      tabWidget.blur();
-    });
-    expect(spaceOnFocusedBtn.defaultPrevented).toBe(false);
-    expect(spaceOnTab.defaultPrevented).toBe(false);
-    expect(toggleSpy).toHaveBeenCalledTimes(2);
+    const radioBtn = document.createElement('button');
+    radioBtn.type = 'button';
+    radioBtn.setAttribute('role', 'radio');
+    host.append(maxBtn, link, tabWidget, radioBtn);
 
+    for (const control of [maxBtn, link, tabWidget, radioBtn]) {
+      const spaceEv = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+      act(() => {
+        control.focus();
+        control.dispatchEvent(spaceEv);
+        control.blur();
+      });
+      expect(spaceEv.defaultPrevented).toBe(true);
+    }
+    expect(toggleSpy).toHaveBeenCalledTimes(6);
+
+    // Focused button still prevents Space default even when no track is loaded.
+    act(() => {
+      usePlayer.setState({ nowPlaying: null });
+    });
+    const spaceNoTrack = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    act(() => {
+      maxBtn.focus();
+      maxBtn.dispatchEvent(spaceNoTrack);
+      maxBtn.blur();
+    });
+    expect(spaceNoTrack.defaultPrevented).toBe(true);
+    expect(toggleSpy).toHaveBeenCalledTimes(7);
+
+    // Focused range sliders allow Space playback while protecting Arrow keys for slider stepping.
+    const rangeInput = document.createElement('input');
+    rangeInput.type = 'range';
+    host.appendChild(rangeInput);
+    const spaceOnRange = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    const arrowOnRange = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    act(() => {
+      rangeInput.focus();
+      rangeInput.dispatchEvent(spaceOnRange);
+      rangeInput.dispatchEvent(arrowOnRange);
+      rangeInput.blur();
+    });
+    expect(spaceOnRange.defaultPrevented).toBe(true);
+    expect(arrowOnRange.defaultPrevented).toBe(false);
+    expect(seekSpy).not.toHaveBeenCalled();
+    expect(toggleSpy).toHaveBeenCalledTimes(8);
+
+    // Standalone checkbox toggles playback on Space (preventing native Space toggle) and clicks on Enter.
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    const checkboxClickSpy = vi.fn();
+    checkbox.addEventListener('click', checkboxClickSpy);
+    host.appendChild(checkbox);
+    const spaceOnCheckbox = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    const enterOnCheckbox = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    const repeatEnterOnCheckbox = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+      repeat: true,
+    });
+    const enterOnButton = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    act(() => {
+      checkbox.focus();
+      checkbox.dispatchEvent(spaceOnCheckbox);
+      checkbox.dispatchEvent(enterOnCheckbox);
+      checkbox.dispatchEvent(repeatEnterOnCheckbox);
+      checkbox.blur();
+      maxBtn.focus();
+      maxBtn.dispatchEvent(enterOnButton);
+      maxBtn.blur();
+    });
+    expect(spaceOnCheckbox.defaultPrevented).toBe(true);
+    expect(enterOnCheckbox.defaultPrevented).toBe(true);
+    expect(repeatEnterOnCheckbox.defaultPrevented).toBe(true);
+    expect(checkboxClickSpy).toHaveBeenCalledTimes(1);
+    expect(enterOnButton.defaultPrevented).toBe(false);
+    expect(toggleSpy).toHaveBeenCalledTimes(9);
+
+    // Text inputs, textarea, and contenteditable keep Space for typing.
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    const urlInput = document.createElement('input');
+    urlInput.type = 'url';
+    const textarea = document.createElement('textarea');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    editable.tabIndex = 0;
+    host.append(textInput, urlInput, textarea, editable);
+    for (const editor of [textInput, urlInput, textarea, editable]) {
+      const spaceInEditor = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+      act(() => {
+        editor.focus();
+        editor.dispatchEvent(spaceInEditor);
+        editor.blur();
+      });
+      expect(spaceInEditor.defaultPrevented).toBe(false);
+    }
+    expect(toggleSpy).toHaveBeenCalledTimes(9);
+
+    seekSpy.mockRestore();
     toggleSpy.mockRestore();
   });
 

@@ -9,22 +9,49 @@ import { getPlayhead, usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { findMusicSearchInput, focusAndSelectInput, isSearchFocusShortcut } from './searchShortcut';
 
-/** Typing in a field shouldn't trigger the player. */
-function typing(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  if (!element) return false;
-  return element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName);
+const TEXT_INPUT_TYPES = new Set([
+  'text',
+  'search',
+  'url',
+  'email',
+  'password',
+  'tel',
+  'number',
+]);
+
+function isContentEditableElement(element: Element): boolean {
+  if ((element as HTMLElement).isContentEditable) return true;
+  const host = element.closest('[contenteditable]');
+  if (!host) return false;
+  return host.getAttribute('contenteditable') !== 'false';
+}
+
+/** Text fields consume Space and typing keys directly without triggering player shortcuts. */
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (isContentEditableElement(target) || target.tagName === 'TEXTAREA') return true;
+  if (target.tagName !== 'INPUT') return false;
+  const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+  return TEXT_INPUT_TYPES.has(type);
+}
+
+function isNonSpaceTypingTarget(target: EventTarget | null): boolean {
+  return isTextEntryTarget(target) || (target instanceof Element && target.tagName === 'SELECT');
+}
+
+function asStandaloneCheckbox(target: EventTarget | null): HTMLInputElement | null {
+  if (!(target instanceof Element) || target.tagName !== 'INPUT') return null;
+  const input = target as HTMLInputElement;
+  if (input.type !== 'checkbox' || input.disabled || input.readOnly || input.form) return null;
+  return input;
 }
 
 function targetClosest(target: EventTarget | null, selector: string): Element | null {
   return target instanceof Element ? target.closest(selector) : null;
 }
 
-const SPACE_CONTROL_SELECTOR =
-  'button, a, [role="slider"], [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="radiogroup"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"], [role="listbox"], [role="combobox"], summary';
-
 const ARROW_CONTROL_SELECTOR =
-  'button, a, [role="slider"], [role="radiogroup"], [role="menu"], [role="listbox"]';
+  'button, a, input[type="range"], select, [role="slider"], [role="radiogroup"], [role="menu"], [role="listbox"]';
 
 function hasBlockingOverlayOpen(): boolean {
   if (useUi.getState().fullScreenSearchOpen) return true;
@@ -33,12 +60,8 @@ function hasBlockingOverlayOpen(): boolean {
   );
 }
 
-function isControlFocused(target: EventTarget | null, selector: string): boolean {
-  return Boolean(targetClosest(target, selector) || targetClosest(document.activeElement, selector));
-}
-
 function isArrowControlFocused(target: EventTarget | null): boolean {
-  return isControlFocused(target, ARROW_CONTROL_SELECTOR);
+  return Boolean(targetClosest(target, ARROW_CONTROL_SELECTOR) || targetClosest(document.activeElement, ARROW_CONTROL_SELECTOR));
 }
 
 function attemptFocusMusicSearch() {
@@ -83,27 +106,49 @@ export function useKeyboardShortcuts() {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.isComposing) return;
       const ui = useUi.getState();
-      if (ui.mandatoryUpdateLocked || document.querySelector('[data-mandatory-update="true"]')) {
-        return;
-      }
       const player = usePlayer.getState();
       const command = event.metaKey || event.ctrlKey;
+      const mandatoryLocked = Boolean(
+        ui.mandatoryUpdateLocked || document.querySelector('[data-mandatory-update="true"]'),
+      );
       const runDiscrete = (action: () => void) => {
-        // Call preventDefault even on held repeat events so Space never scrolls the page.
         event.preventDefault();
         if (!event.repeat) action();
       };
+
+      // Space is strictly for music Play/Pause outside text fields so focused controls never trigger like Enter.
+      if (event.key === ' ' && !command) {
+        if (isTextEntryTarget(event.target) || isTextEntryTarget(document.activeElement)) return;
+        event.preventDefault();
+        if (mandatoryLocked || hasBlockingOverlayOpen()) return;
+        if (!event.repeat) player.togglePlay();
+        return;
+      }
+
+      if (mandatoryLocked) return;
 
       if (isSearchFocusShortcut(event)) {
         runDiscrete(() => focusSearch(navigate));
         return;
       }
       if (command && !event.shiftKey && (event.key === 'b' || event.key === 'B')) {
-        if ((event.target as HTMLElement | null)?.isContentEditable) return;
+        if (event.target instanceof Element && isContentEditableElement(event.target)) return;
         runDiscrete(() => ui.toggleSidebarCompact());
         return;
       }
-      if (typing(event.target) || typing(document.activeElement)) return;
+
+      // Keep standalone switches (checkboxes outside forms) keyboard-toggleable via Enter when Space is Play/Pause.
+      if (event.key === 'Enter' && !command) {
+        const enterTarget = event.target instanceof Element ? event.target : document.activeElement;
+        const checkbox = asStandaloneCheckbox(enterTarget);
+        if (checkbox) {
+          event.preventDefault();
+          if (!event.repeat) checkbox.click();
+          return;
+        }
+      }
+
+      if (isNonSpaceTypingTarget(event.target) || isNonSpaceTypingTarget(document.activeElement)) return;
 
       if (event.key === '?' && !command) {
         runDiscrete(() => ui.setShortcutsOpen(!ui.shortcutsOpen));
@@ -179,11 +224,6 @@ export function useKeyboardShortcuts() {
       if (hasBlockingOverlayOpen()) return;
 
       switch (event.key) {
-        case ' ':
-          // A focused interactive control answers Space itself.
-          if (isControlFocused(event.target, SPACE_CONTROL_SELECTOR)) return;
-          runDiscrete(() => player.togglePlay());
-          return;
         case '/':
           runDiscrete(() => focusSearch(navigate));
           return;
