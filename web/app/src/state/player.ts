@@ -1152,7 +1152,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       const currentSec = head?.sec ?? nativePlayhead?.positionSec ?? 0;
       const durSec = nativePlayhead?.durationSec ?? nowPlaying.durationSec;
       const activeRate = bitPerfectBypassActive() ? 1 : get().playbackRate;
-      const resuming = status !== 'playing';
+      const resuming = status !== 'playing' && status !== 'buffering';
       if (partyHooks?.onLockedTransport(resuming)) return;
       if (!resuming) {
         cancelQualityUpgrade();
@@ -1188,16 +1188,23 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       return;
     }
 
-    // A loop mix holds both elements paused: settle it onto a playing song first.
-    if (graph?.dj.loopMixing) cancelCrossfade();
+    // A loop mix holds both elements paused while the stretch deck carries playback.
+    const wasLoopMixing = Boolean(graph?.dj.loopMixing);
     const audio = getAudio();
     const hasLoadedAudio = Boolean(audio && decks?.[active]?.loadedTrackId === nowPlaying.videoId);
-    const resuming = !hasLoadedAudio || !audio || audio.paused || status === 'error';
+    const resuming = !wasLoopMixing && (!hasLoadedAudio || !audio || audio.paused || status === 'error');
     // A routed graph left suspended (no gesture when it was built) would play silence.
     if (resuming) void graph?.ctx.resume();
     // A listener in a party the host has locked: the press moves this device alone.
     if (partyHooks?.onLockedTransport(resuming)) return;
-    if (!hasLoadedAudio || !audio || status === 'error') {
+    if (wasLoopMixing) {
+      cancelQualityUpgrade();
+      cancelCrossfade(false);
+      if (audio && !audio.paused) audio.pause();
+      graph?.tap?.flush();
+      set({ status: 'paused' });
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    } else if (!hasLoadedAudio || !audio || status === 'error') {
       // A stopped, failed, or restored session track starts again from its saved timestamp.
       const startSec = restoredPositionSec ?? (hasLoadedAudio ? (audio?.currentTime ?? 0) : 0);
       restoredPositionSec = null;
@@ -2515,13 +2522,13 @@ const FADE_STEP_MS = 40;
 
 let fade: { token: number; frame: number; pending: boolean } | null = null;
 
-function cancelCrossfade() {
+function cancelCrossfade(resumeLoopAudio = true) {
   // AutoMix's blend or preloaded next track goes the same way as a fade: the deck in front plays on.
   if (graph && (graph.dj.mixing || mixLoaded)) {
     mixLoaded = null;
-    graph.dj.cancel();
+    graph.dj.cancel(resumeLoopAudio);
     if (decks) silenceDeck(decks[1 - active]!);
-  } else graph?.dj.cancel();
+  } else graph?.dj.cancel(resumeLoopAudio);
   if (!fade) return;
   clearTimeout(fade.frame);
   const wasPending = fade.pending;

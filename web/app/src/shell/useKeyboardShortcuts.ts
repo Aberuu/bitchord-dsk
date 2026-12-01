@@ -20,15 +20,25 @@ function targetClosest(target: EventTarget | null, selector: string): Element | 
   return target instanceof Element ? target.closest(selector) : null;
 }
 
+const SPACE_CONTROL_SELECTOR =
+  'button, a, [role="slider"], [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="radiogroup"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"], [role="listbox"], [role="combobox"], summary';
+
+const ARROW_CONTROL_SELECTOR =
+  'button, a, [role="slider"], [role="radiogroup"], [role="menu"], [role="listbox"]';
+
 function hasBlockingOverlayOpen(): boolean {
+  if (useUi.getState().fullScreenSearchOpen) return true;
   return Boolean(
     document.querySelector('[role="dialog"]:not([data-full-screen]), [role="menu"], [role="alertdialog"]'),
   );
 }
 
-function isArrowControlFocused(target: EventTarget | null): boolean {
-  const selector = 'button, a, [role="slider"], [role="radiogroup"], [role="menu"], [role="listbox"]';
+function isControlFocused(target: EventTarget | null, selector: string): boolean {
   return Boolean(targetClosest(target, selector) || targetClosest(document.activeElement, selector));
+}
+
+function isArrowControlFocused(target: EventTarget | null): boolean {
+  return isControlFocused(target, ARROW_CONTROL_SELECTOR);
 }
 
 function attemptFocusMusicSearch() {
@@ -71,43 +81,37 @@ export function useKeyboardShortcuts() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey) return;
+      if (event.defaultPrevented || event.altKey || event.isComposing) return;
       const ui = useUi.getState();
       if (ui.mandatoryUpdateLocked || document.querySelector('[data-mandatory-update="true"]')) {
         return;
       }
       const player = usePlayer.getState();
       const command = event.metaKey || event.ctrlKey;
+      const runDiscrete = (action: () => void) => {
+        // Call preventDefault even on held repeat events so Space never scrolls the page.
+        event.preventDefault();
+        if (!event.repeat) action();
+      };
 
       if (isSearchFocusShortcut(event)) {
-        event.preventDefault();
-        return focusSearch(navigate);
+        runDiscrete(() => focusSearch(navigate));
+        return;
       }
       if (command && !event.shiftKey && (event.key === 'b' || event.key === 'B')) {
         if ((event.target as HTMLElement | null)?.isContentEditable) return;
-        event.preventDefault();
-        ui.toggleSidebarCompact();
+        runDiscrete(() => ui.toggleSidebarCompact());
         return;
       }
       if (typing(event.target) || typing(document.activeElement)) return;
 
       if (event.key === '?' && !command) {
-        event.preventDefault();
-        ui.setShortcutsOpen(!ui.shortcutsOpen);
+        runDiscrete(() => ui.setShortcutsOpen(!ui.shortcutsOpen));
         return;
       }
 
-      if (event.key === ' ' && !command) {
-        // A focused button already answers Space itself.
-        if (targetClosest(event.target, 'button, a, [role="slider"]')) return;
-        event.preventDefault();
-        return player.togglePlay();
-      }
-      if (event.key === '/' && !command) {
-        event.preventDefault();
-        return focusSearch(navigate);
-      }
       if (event.key === 'Escape') {
+        if (event.repeat) return;
         if (ui.shortcutsOpen) {
           event.preventDefault();
           ui.setShortcutsOpen(false);
@@ -175,48 +179,52 @@ export function useKeyboardShortcuts() {
       if (hasBlockingOverlayOpen()) return;
 
       switch (event.key) {
+        case ' ':
+          // A focused interactive control answers Space itself.
+          if (isControlFocused(event.target, SPACE_CONTROL_SELECTOR)) return;
+          runDiscrete(() => player.togglePlay());
+          return;
+        case '/':
+          runDiscrete(() => focusSearch(navigate));
+          return;
         case 'f':
         case 'F':
           if (!ui.fullScreen && !player.nowPlaying) return;
-          event.preventDefault();
-          ui.setFullScreen(!ui.fullScreen);
+          runDiscrete(() => ui.setFullScreen(!ui.fullScreen));
           return;
         case 'm':
         case 'M':
-          event.preventDefault();
-          player.toggleMute();
+          runDiscrete(() => player.toggleMute());
           return;
         case 's':
         case 'S':
-          event.preventDefault();
-          player.toggleShuffle();
+          runDiscrete(() => player.toggleShuffle());
           return;
         case 'r':
         case 'R':
-          event.preventDefault();
-          player.cycleRepeat();
+          runDiscrete(() => player.cycleRepeat());
           return;
         case 'q':
         case 'Q':
-          event.preventDefault();
-          if (ui.fullScreen) ui.setFullScreen(false);
-          ui.toggleSidePanel('up-next');
+          runDiscrete(() => {
+            if (ui.fullScreen) ui.setFullScreen(false);
+            ui.toggleSidePanel('up-next');
+          });
           return;
         case 'l':
         case 'L':
-          event.preventDefault();
-          if (ui.fullScreen) ui.setFullScreen(false);
-          void navigate(locationRef.current.pathname === '/lyrics' ? lastNonLyricsRef.current : '/lyrics');
+          runDiscrete(() => {
+            if (ui.fullScreen) ui.setFullScreen(false);
+            void navigate(locationRef.current.pathname === '/lyrics' ? lastNonLyricsRef.current : '/lyrics');
+          });
           return;
         case 'o':
         case 'O':
-          event.preventDefault();
-          ui.setAudioOutputOpen(!ui.audioOutputOpen);
+          runDiscrete(() => ui.setAudioOutputOpen(!ui.audioOutputOpen));
           return;
         case 'p':
         case 'P':
-          event.preventDefault();
-          ui.setAudioPipelineOpen(!ui.audioPipelineOpen);
+          runDiscrete(() => ui.setAudioPipelineOpen(!ui.audioPipelineOpen));
           return;
         case 'ArrowLeft': {
           if (isArrowControlFocused(event.target)) return;

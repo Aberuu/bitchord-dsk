@@ -220,10 +220,10 @@ export class AutoDJ {
 
   /**
    * The user took over (pause, seek, another track): drop the blend and the
-   * preloaded deck. The deck in front plays on, at full volume and rate 1
+   * preloaded deck. The deck in front settles at full volume and rate 1
    * once the glide is gone.
    */
-  cancel(): void {
+  cancel(resumeAudio = true): void {
     this.loadToken++;
     if (this.loopTimes && this.blend && this.loopDecks) {
       // Settle onto the song that's ahead in the mix, where its deck is now.
@@ -241,7 +241,7 @@ export class AutoDJ {
       drop.cancel();
       keep.cancel();
       keep.audio.currentTime = at;
-      void keep.audio.play().catch(() => {});
+      if (resumeAudio) void keep.audio.play().catch(() => {});
       this.loopTimes = null;
       this.blend = null;
       this.host.hold(false);

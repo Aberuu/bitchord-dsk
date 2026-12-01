@@ -502,4 +502,155 @@ describe('useKeyboardShortcuts Ctrl+K', () => {
 
     seekSpy.mockRestore();
   });
+
+  it('toggles playback once on Space, suppresses repeat toggle and page scroll, and guards interactive focus and overlays', () => {
+    const toggleSpy = vi.spyOn(usePlayer.getState(), 'togglePlay').mockImplementation(() => {});
+    usePlayer.setState({
+      nowPlaying: {
+        videoId: 'v1',
+        title: 'Track 1',
+        artist: 'Artist 1',
+        artworkUrl: null,
+        durationSec: 120,
+        streamInfo: null,
+        stream: null,
+      },
+      status: 'playing',
+    });
+
+    act(() => {
+      root.render(
+        <MemoryRouter initialEntries={['/home']}>
+          <Harness />
+        </MemoryRouter>,
+      );
+    });
+
+    // Initial Space press toggles once; held auto-repeat prevents default without re-toggling.
+    const firstSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, repeat: false });
+    const repeatSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, repeat: true });
+    act(() => {
+      window.dispatchEvent(firstSpace);
+      window.dispatchEvent(repeatSpace);
+    });
+    expect(firstSpace.defaultPrevented).toBe(true);
+    expect(repeatSpace.defaultPrevented).toBe(true);
+    expect(toggleSpy).toHaveBeenCalledTimes(1);
+
+    // IME composition Space does not toggle playback.
+    const composingSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, isComposing: true });
+    act(() => {
+      window.dispatchEvent(composingSpace);
+    });
+    expect(composingSpace.defaultPrevented).toBe(false);
+    expect(toggleSpy).toHaveBeenCalledTimes(1);
+
+    // FullScreenPlayer ([data-full-screen]) still accepts Space when search overlay is closed.
+    const fullScreenDialog = document.createElement('div');
+    fullScreenDialog.setAttribute('role', 'dialog');
+    fullScreenDialog.setAttribute('data-full-screen', '');
+    document.body.appendChild(fullScreenDialog);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, repeat: true }));
+    });
+    expect(toggleSpy).toHaveBeenCalledTimes(2);
+
+    // In-fullscreen search overlay blocks bare Space toggle.
+    act(() => {
+      useUi.setState({ fullScreenSearchOpen: true });
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    });
+    expect(toggleSpy).toHaveBeenCalledTimes(2);
+    act(() => {
+      useUi.setState({ fullScreenSearchOpen: false });
+    });
+    fullScreenDialog.remove();
+
+    // Blocking modal dialog prevents background Space toggle.
+    const blockingModal = document.createElement('div');
+    blockingModal.setAttribute('role', 'dialog');
+    document.body.appendChild(blockingModal);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    });
+    expect(toggleSpy).toHaveBeenCalledTimes(2);
+    blockingModal.remove();
+
+    // Focused button/role widgets skip Space even if keydown is dispatched on window.
+    const btn = host.querySelector<HTMLButtonElement>('[data-testid="go-search"]')!;
+    const tabWidget = document.createElement('div');
+    tabWidget.setAttribute('role', 'tab');
+    tabWidget.tabIndex = 0;
+    host.appendChild(tabWidget);
+    const spaceOnFocusedBtn = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    const spaceOnTab = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    act(() => {
+      btn.focus();
+      window.dispatchEvent(spaceOnFocusedBtn);
+      btn.blur();
+      tabWidget.focus();
+      tabWidget.dispatchEvent(spaceOnTab);
+      tabWidget.blur();
+    });
+    expect(spaceOnFocusedBtn.defaultPrevented).toBe(false);
+    expect(spaceOnTab.defaultPrevented).toBe(false);
+    expect(toggleSpy).toHaveBeenCalledTimes(2);
+
+    toggleSpy.mockRestore();
+  });
+
+  it('ignores auto-repeat on discrete toggles while allowing held repeat on seek and volume arrows', () => {
+    const seekSpy = vi.spyOn(usePlayer.getState(), 'seek').mockImplementation(() => {});
+    usePlayer.setState({
+      nowPlaying: {
+        videoId: 'v1',
+        title: 'Track 1',
+        artist: 'Artist 1',
+        artworkUrl: null,
+        durationSec: 120,
+        streamInfo: null,
+        stream: null,
+      },
+      muted: false,
+      shuffle: false,
+      repeat: 'off',
+      volume: 0.5,
+    });
+
+    act(() => {
+      root.render(
+        <MemoryRouter initialEntries={['/home']}>
+          <Harness />
+        </MemoryRouter>,
+      );
+    });
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true, repeat: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true, repeat: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true, repeat: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true, repeat: true }));
+    });
+    expect(usePlayer.getState().muted).toBe(true);
+    expect(usePlayer.getState().shuffle).toBe(true);
+    expect(useUi.getState().fullScreen).toBe(true);
+    expect(useUi.getState().sidebarCompact).toBe(true);
+
+    // Arrow hold repeat continues stepping seek and volume.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true, repeat: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true, repeat: true }));
+    });
+    expect(seekSpy).toHaveBeenCalledTimes(2);
+    expect(usePlayer.getState().volume).toBeCloseTo(0.6, 2);
+
+    seekSpy.mockRestore();
+  });
 });

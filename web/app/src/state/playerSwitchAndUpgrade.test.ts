@@ -415,4 +415,66 @@ describe('player track switch isolation & background lossless upgrade', () => {
     // Must stay on Opus without cutting the final 10 seconds of the song.
     expect(usePlayer.getState().nowPlaying?.stream?.codec).toBe('Opus');
   });
+
+  it('pauses cleanly on togglePlay without auto-resuming in HTMLAudio or native buffering mode', async () => {
+    const song = makeTrack('t-toggle', 'Toggle Song', 'Artist');
+    engineLoadMock.mockImplementation(async (audio: HTMLAudioElement, videoId: string) => {
+      Object.defineProperty(audio, 'duration', { value: 180, configurable: true });
+      await audio.play();
+      return {
+        videoId,
+        title: 'Toggle Song',
+        author: 'Artist',
+        durationSec: 180,
+        thumbnails: [],
+        client: 'VISIONOS',
+        format: '251 opus 140kbps direct',
+        stream: {
+          codec: 'Opus',
+          itag: '251',
+          bitrateKbps: 140,
+          sampleRateHz: 48000,
+          channels: 2,
+          mode: 'direct',
+        },
+        loudnessDb: null,
+      };
+    });
+
+    usePlayer.getState().playTrack(song, { title: 'Album', type: 'album' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(usePlayer.getState().status).toBe('playing');
+
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play');
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause');
+    playSpy.mockClear();
+    pauseSpy.mockClear();
+
+    usePlayer.getState().togglePlay();
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(usePlayer.getState().status).toBe('paused');
+    expect(getAudio()?.paused).toBe(true);
+
+    // Native playback in buffering state pauses rather than resuming.
+    const nativePauseSpy = vi.spyOn(desktopApi, 'audioPause').mockResolvedValue(undefined);
+    const nativeResumeSpy = vi.spyOn(desktopApi, 'audioResume').mockResolvedValue(undefined);
+    usePlayer.setState({
+      nativeActive: true,
+      status: 'buffering',
+      nativePlayhead: {
+        trackId: 't-toggle',
+        positionSec: 12,
+        durationSec: 180,
+        playbackRate: 1,
+        updatedAtMs: performance.now(),
+        paused: false,
+      },
+    });
+    usePlayer.getState().togglePlay();
+    expect(nativePauseSpy).toHaveBeenCalledTimes(1);
+    expect(nativeResumeSpy).not.toHaveBeenCalled();
+    expect(usePlayer.getState().status).toBe('paused');
+    usePlayer.setState({ nativeActive: false, nativePlayhead: null });
+  });
 });
