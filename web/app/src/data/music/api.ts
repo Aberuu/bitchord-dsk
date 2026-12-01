@@ -313,6 +313,17 @@ export interface Radio {
   seedIsVideo: boolean;
 }
 
+const MAX_RADIO_CONTINUATION_PAGES = 3;
+
+function appendPanelCandidates(rows: Raw[], seedIsVideo: boolean, seenIds: Set<string>, out: Candidate[]): void {
+  for (const raw of rows) {
+    const candidate = panelCandidate(raw, seedIsVideo);
+    if (!candidate || seenIds.has(candidate.track.videoId)) continue;
+    seenIds.add(candidate.track.videoId);
+    out.push(candidate);
+  }
+}
+
 /**
  * The radio YouTube Music would play after [videoId]: its "RDAMVM" mix, as
  * Innertube.next asks for it on the phone. Signed in it's the user's own
@@ -321,17 +332,44 @@ export interface Radio {
  * Most rows carry both cuts of a track, and which one is taken follows what
  * is playing: a music video's station stays on music videos, a song's on the
  * catalogue cuts. The seed's own row says which of the two it is.
+ * When [minCandidates] exceeds the first page, follows /next continuations
+ * up to [MAX_RADIO_CONTINUATION_PAGES] pages so larger queue limits fill.
  */
-export async function fetchRadio(videoId: string): Promise<Radio> {
+export async function fetchRadio(videoId: string, minCandidates = 0): Promise<Radio> {
   const yt = await getMusicClient();
   const panel = await yt.music.getUpNext(videoId, true);
-  const rows = panel.contents as unknown as Raw[];
+  const rows = (panel.contents ?? []) as unknown as Raw[];
   const seedCut = rows.flatMap(panelCuts).find((cut) => cut.video_id === videoId);
   const seedIsVideo = seedCut ? isMusicVideo(seedCut) : false;
-  return {
-    candidates: rows.map((raw) => panelCandidate(raw, seedIsVideo)).filter((c): c is Candidate => c !== null),
-    seedIsVideo,
-  };
+
+  const candidates: Candidate[] = [];
+  const seenIds = new Set<string>();
+  appendPanelCandidates(rows, seedIsVideo, seenIds, candidates);
+
+  let continuation: string | null =
+    (panel as unknown as { continuation?: string | null }).continuation ?? null;
+  let extraPages = 0;
+
+  while (continuation && candidates.length < minCandidates && extraPages < MAX_RADIO_CONTINUATION_PAGES) {
+    extraPages++;
+    try {
+      const response = await yt.actions.execute('/next', { continuation, client: 'YTMUSIC', parse: true });
+      const nextPanel = response.continuation_contents as unknown as
+        | { contents?: Raw[]; continuation?: string | null }
+        | undefined;
+      const nextRows = nextPanel?.contents ?? [];
+      if (!nextRows.length) break;
+      const before = candidates.length;
+      appendPanelCandidates(nextRows, seedIsVideo, seenIds, candidates);
+      continuation = nextPanel?.continuation ?? null;
+      if (candidates.length === before) break;
+    } catch {
+      // Keep already fetched page-1 candidates if continuation ends or fails mid-paging.
+      break;
+    }
+  }
+
+  return { candidates, seedIsVideo };
 }
 
 /**

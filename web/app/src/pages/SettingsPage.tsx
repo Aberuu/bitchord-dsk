@@ -173,8 +173,9 @@ export default function SettingsPage() {
       {
         id: 'playback',
         title: 'Playback',
-        subtitle: 'Output precision, WASAPI bit-perfect, loudness, crossfade, automix, spatial audio',
-        keywords: 'playback output precision 16-bit 32-bit float dac usb wasapi exclusive crossfade automix silence spatial speed sleep timer',
+        subtitle: 'Output precision, WASAPI bit-perfect, loudness, crossfade, automix, queue, spatial audio',
+        keywords:
+          'playback output precision 16-bit 32-bit float dac usb wasapi exclusive crossfade automix silence spatial speed sleep timer autoplay queue size upcoming songs',
         to: '/settings/playback',
       },
       {

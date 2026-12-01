@@ -35,6 +35,7 @@ import { useBitPerfectUi } from '@/desktop/useBitPerfectUi';
 import { refreshDesktopAudioState, useDesktopAudioDevices } from '@/desktop/useDesktopAudioDevices';
 import { AUTOMIX_BARS } from '@/playback/automix/choices';
 import {
+  AUTOPLAY_QUEUE_SIZE_CHOICES,
   usePlayer,
   type AutomixPerformance,
   type OutputPrecision,
@@ -83,6 +84,7 @@ export default function PlaybackSettingsPage() {
   const skipSilence = usePlayer((s) => s.skipSilence);
   const spatialAudio = usePlayer((s) => s.spatialAudio);
   const autoplay = usePlayer((s) => s.autoplay);
+  const autoplayQueueSize = usePlayer((s) => s.autoplayQueueSize);
   const playbackRate = usePlayer((s) => s.playbackRate);
   const sleepTimerEndMs = usePlayer((s) => s.sleepTimerEndMs);
   const sleepAfterTrack = usePlayer((s) => s.sleepAfterTrack);
@@ -99,6 +101,7 @@ export default function PlaybackSettingsPage() {
     setSkipSilence,
     setSpatialAudio,
     setAutoplay,
+    setAutoplayQueueSize,
     setPlaybackRate,
     setSleepTimer,
   } = usePlayer.getState();
@@ -683,6 +686,25 @@ export default function PlaybackSettingsPage() {
             checked={autoplay}
             onChange={setAutoplay}
           />
+          <label className={settingsUi.controlRow}>
+            <span className={settingsUi.rowText}>
+              <span>AutoPlay queue size</span>
+              <span className={settingsUi.rowDetail}>
+                {autoplay
+                  ? 'Songs kept queued ahead in Up Next'
+                  : 'AutoPlay is off. Applies when AutoPlay is turned on.'}
+              </span>
+            </span>
+            <Select<number>
+              label="AutoPlay queue size"
+              value={autoplayQueueSize}
+              options={AUTOPLAY_QUEUE_SIZE_CHOICES.map((count) => ({
+                value: count,
+                label: `${count} songs`,
+              }))}
+              onChange={setAutoplayQueueSize}
+            />
+          </label>
           <label
             className={`${settingsUi.controlRow} ${bypassedRowClasses(dspLocked)}`}
             aria-disabled={dspLocked || undefined}

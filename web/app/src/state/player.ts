@@ -65,6 +65,18 @@ export type RepeatMode = 'off' | 'all' | 'one';
 /** Crossfade lengths offered, in seconds; 0 is off. */
 export const CROSSFADE_CHOICES = [0, 3, 6, 9, 12] as const;
 
+/** AutoPlay queued-ahead counts offered in Playback settings. */
+export const AUTOPLAY_QUEUE_SIZE_CHOICES = [5, 10, 15, 20, 25, 30, 50] as const;
+export const DEFAULT_AUTOPLAY_QUEUE_SIZE = 20;
+const MIN_AUTOPLAY_QUEUE_SIZE = 5;
+const MAX_AUTOPLAY_QUEUE_SIZE = 50;
+
+/** Validates and clamps a persisted or user-selected AutoPlay upcoming queue count. */
+export function normalizeAutoplayQueueSize(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_AUTOPLAY_QUEUE_SIZE;
+  return Math.min(MAX_AUTOPLAY_QUEUE_SIZE, Math.max(MIN_AUTOPLAY_QUEUE_SIZE, Math.round(value)));
+}
+
 export type OutputPrecision = 'pcm16' | 'float32';
 export type StreamingQuality = 'lossless' | 'high' | 'normal';
 export type AutomixPerformance = 'low' | 'balanced' | 'high';
@@ -74,6 +86,8 @@ interface Settings {
   repeat: RepeatMode;
   /** Keep playing similar music (YouTube Music radio) when the queue runs out. */
   autoplay: boolean;
+  /** Maximum number of AutoPlay tracks kept queued ahead of the current track. */
+  autoplayQueueSize: number;
   volume: number;
   muted: boolean;
   crossfadeSec: number;
@@ -152,6 +166,7 @@ interface PlayerState extends Settings {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setAutoplay: (on: boolean) => void;
+  setAutoplayQueueSize: (size: number) => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setCrossfade: (seconds: number) => void;
@@ -174,7 +189,7 @@ interface PlayerState extends Settings {
 
 const SETTINGS_KEY = 'bitchord:player';
 const SESSION_KEY = 'bitchord:playback-session';
-const MAX_PERSISTED_QUEUE = 80;
+const MAX_PERSISTED_QUEUE = 100;
 const SESSION_SAVE_DEBOUNCE_MS = 400;
 const SESSION_PLAYING_TICK_MS = 5000;
 
@@ -182,6 +197,7 @@ const DEFAULT_SETTINGS: Settings = {
   shuffle: false,
   repeat: 'off',
   autoplay: true,
+  autoplayQueueSize: DEFAULT_AUTOPLAY_QUEUE_SIZE,
   volume: 1,
   muted: false,
   crossfadeSec: 0,
@@ -218,6 +234,7 @@ function loadSettings(): Settings {
     const resolved: Settings = {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      autoplayQueueSize: normalizeAutoplayQueueSize(parsed.autoplayQueueSize),
       directSourceStream: migratedDirect,
       preferUsbDac: migratedPreferUsb,
       eq: { ...DEFAULT_EQ_CONFIG, ...(parsed.eq ?? {}) },
@@ -239,6 +256,7 @@ function saveSettings(state: Settings) {
     shuffle,
     repeat,
     autoplay,
+    autoplayQueueSize,
     volume,
     muted,
     crossfadeSec,
@@ -263,6 +281,7 @@ function saveSettings(state: Settings) {
       shuffle,
       repeat,
       autoplay,
+      autoplayQueueSize,
       volume,
       muted,
       crossfadeSec,
@@ -1306,6 +1325,27 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       // Turning it off takes the radio out of what's to come.
       const { queue, index } = get();
       set({ queue: queue.filter((e, i) => i <= index || e.tier !== 'autoplay') });
+    }
+  },
+
+  setAutoplayQueueSize(size) {
+    const autoplayQueueSize = normalizeAutoplayQueueSize(size);
+    set({ autoplayQueueSize });
+    saveSettings(get());
+    const { queue, index, autoplay, repeat } = get();
+    if (index >= 0) {
+      let seenAutoplay = 0;
+      const trimmed = queue.filter((entry, i) => {
+        if (i <= index || entry.tier !== 'autoplay') return true;
+        seenAutoplay++;
+        return seenAutoplay <= autoplayQueueSize;
+      });
+      if (trimmed.length !== queue.length) {
+        set({ queue: trimmed });
+      }
+    }
+    if (autoplay && repeat === 'off' && index >= 0) {
+      void (refilling ? refilling.then(() => refillAutoplay(true)) : refillAutoplay(true));
     }
   },
 
@@ -2417,12 +2457,11 @@ function afterTrackStarted() {
 // ---- AutoPlay ---------------------------------------------------------------------
 
 /**
- * How many AutoPlay tracks wait after the playing one (Autoplay.MAX_QUEUED_AUTOPLAY).
+ * How many AutoPlay tracks wait after the playing one by default (adjustable in Playback settings).
  * Topped back up on every track change, as on the phone: a suggestion that
  * starts playing is replaced by a new one at the end, rather than the whole
  * station arriving in one burst once the queue has run dry.
  */
-const MAX_QUEUED_AUTOPLAY = 10;
 let refilling: Promise<void> | null = null;
 /** The track the last top-up was seeded from, so one track isn't asked about twice. */
 let autoplaySeed: string | null = null;
@@ -2435,11 +2474,12 @@ const exhaustedSeeds = new Set<string>();
  * queue watchdog, ensureAutoplay).
  */
 function refillAutoplay(force = false, anySeed = false): Promise<void> {
-  const { autoplay, repeat, queue, index } = usePlayer.getState();
+  const { autoplay, autoplayQueueSize, repeat, queue, index } = usePlayer.getState();
   if (!autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
   // A party's AutoPlay goes through the server (party/partySync.ts), never straight onto this queue.
   if (partyHooks?.inParty()) return Promise.resolve();
-  const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
+  const targetQueued = normalizeAutoplayQueueSize(autoplayQueueSize);
+  const needed = targetQueued - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
   if (needed <= 0) return Promise.resolve();
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
   const playing = queue[index]?.track;
@@ -2456,12 +2496,19 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   refilling ??= (async () => {
     try {
       const { fetchRadio } = await import('@/data/music/api');
-      const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
+      const { candidates, seedIsVideo } = await fetchRadio(
+        seed.videoId,
+        needed + Math.max(10, Math.min(queue.length, 30)),
+      );
       const current = usePlayer.getState();
+      const latestNeeded =
+        normalizeAutoplayQueueSize(current.autoplayQueueSize) -
+        current.queue.slice(current.index + 1).filter((e) => e.tier === 'autoplay').length;
+      if (latestNeeded <= 0) return;
       const extra = extendStation(
         current.queue.map((e) => e.track),
         candidates,
-        needed,
+        latestNeeded,
         seedIsVideo,
       );
       if (!extra.length) {

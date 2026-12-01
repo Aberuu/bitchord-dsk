@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.61.2-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.61.2%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.61.3-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.61.3%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,8 +17,8 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.61.2`
-> **BitChord Desktop v1.61.2 is now available for Windows!**
+> ### 🎉 Release `v1.61.3`
+> **BitChord Desktop v1.61.3 is now available for Windows!**
 > Full native Rust/Tauri 2 playback pipeline (CPAL/WASAPI/ASIO & DSD DoP), Bit-Perfect bypass, 10-band Web Audio EQ, synced lyrics, listening stats & Replay, CastV2/DLNA, external sources (`core-sources`), mobile sync, auto-updater, and deep Windows integration.
 
 ---
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.61.2`)
+## 🚦 Release & Feature Status (`v1.61.3`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -260,7 +260,10 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.61.2` (Current Release — Minor / `Z` Bump)
+### `v1.61.3` (Current Release — Minor / `Z` Bump)
+- **Autoplay Queue & Radio Improvements:** Refined radio fetching (`api.ts`, `fetchRadio.test.ts`), configurable autoplay queue size (`player.ts`, `autoplayQueueSize.test.tsx`), and `PlaybackSettingsPage` / `SettingsPage` options.
+
+### `v1.61.2` (Minor / `Z` Bump)
 - **Spacebar Play/Pause Fix:** Updated `useKeyboardShortcuts.ts` (+ tests) so Space consistently toggles Play/Pause instead of activating focused UI buttons/links (such as window maximize or fullscreen), while preserving text input behavior.
 
 ### `v1.61.1` (Minor / `Z` Bump)
