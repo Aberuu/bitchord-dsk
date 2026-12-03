@@ -1,10 +1,11 @@
 import { party, useParty } from '@/party/listenTogether';
-import { GripVertical, Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
+import { GripVertical, Infinity as InfinityIcon, MoreHorizontal, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useContextMenu } from '@/components/contextMenu';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { Artwork } from '@/components/music/Artwork';
 import { formatDuration } from '@/components/music/links';
+import { AUTOPLAY_MODE_LABELS } from '@/playback/recommend/tasteStore';
 import {
   autoplaySectionStart,
   resolveQueueDropTarget,
@@ -39,6 +40,7 @@ function Row({
   canMoveDown,
   onRowPointerDown,
   onKeyboardMove,
+  onLessLikeThis,
 }: {
   entry: QueueEntry;
   at: number;
@@ -49,6 +51,7 @@ function Row({
   canMoveDown: boolean;
   onRowPointerDown: (e: React.PointerEvent<HTMLLIElement>, entryId: string) => void;
   onKeyboardMove: (entryId: string, direction: -1 | 1) => void;
+  onLessLikeThis?: () => void;
 }) {
   const { jumpTo, removeAt, playNext } = usePlayer.getState();
   const menu = useContextMenu();
@@ -132,6 +135,16 @@ function Row({
           >
             Play Next
           </MenuItem>
+          {onLessLikeThis && (
+            <MenuItem
+              onSelect={() => {
+                menu.close();
+                onLessLikeThis();
+              }}
+            >
+              Less like this
+            </MenuItem>
+          )}
           <MenuSeparator />
           <MenuItem destructive onSelect={() => (menu.close(), removeAt(at))}>
             Remove from Up Next
@@ -151,10 +164,12 @@ export function UpNext() {
   const inParty = useParty((s) => !!s.code);
   const partyAutoplay = useParty((s) => s.playback.autoplayEnabled);
   const autoplay = inParty ? partyAutoplay : localAutoplay;
+  const autoplayMode = usePlayer((s) => s.autoplayMode);
   const repeat = usePlayer((s) => s.repeat);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const automix = usePlayer((s) => s.automix);
-  const { clearUpNext, setAutoplay, setCrossfade, setAutomix, move } = usePlayer.getState();
+  const { clearUpNext, setAutoplay, setCrossfade, setAutomix, move, refreshAutoplay, dislikeAutoplayTrack } =
+    usePlayer.getState();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [draggingEntryId, setDraggingEntryId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<QueueDropTarget | null>(null);
@@ -300,6 +315,7 @@ export function UpNext() {
         canMoveDown={at < queue.length - 1}
         onRowPointerDown={handleRowPointerDown}
         onKeyboardMove={handleKeyboardMove}
+        onLessLikeThis={section === 'autoplay' && !inParty ? () => dislikeAutoplayTrack(at) : undefined}
       />
     ));
 
@@ -362,10 +378,27 @@ export function UpNext() {
           <ol className={list}>{rows(beforeAutoplay, 'upnext')}</ol>
           {afterAutoplay.length > 0 && (
             <>
-              <h4 className="mx-2.5 mt-[18px] mb-0.5 flex items-center gap-1.5 type-callout-emphasized">
-                <InfinityIcon size={14} strokeWidth={2.4} /> AutoPlay
-              </h4>
-              <p className="mx-2.5 mb-2 type-callout text-secondary">Similar music, from YouTube Music’s radio.</p>
+              <div className="mx-2.5 mt-[18px] mb-0.5 flex items-center justify-between gap-2">
+                <h4 className="flex items-center gap-1.5 type-callout-emphasized">
+                  <InfinityIcon size={14} strokeWidth={2.4} /> AutoPlay
+                </h4>
+                {!inParty && (
+                  <button
+                    type="button"
+                    className="grid size-6 place-items-center rounded-[6px] text-secondary transition-colors hover:bg-quinary hover:text-primary"
+                    aria-label="Refresh AutoPlay recommendations"
+                    title="Refresh AutoPlay recommendations"
+                    onClick={refreshAutoplay}
+                  >
+                    <RefreshCw size={13} strokeWidth={2.2} />
+                  </button>
+                )}
+              </div>
+              <p className="mx-2.5 mb-2 type-callout text-secondary">
+                {inParty
+                  ? 'Shared AutoPlay for this Listen Together session.'
+                  : `Personalized for your taste · ${AUTOPLAY_MODE_LABELS[autoplayMode]}`}
+              </p>
               <ol className={list}>{rows(afterAutoplay, 'autoplay')}</ol>
             </>
           )}

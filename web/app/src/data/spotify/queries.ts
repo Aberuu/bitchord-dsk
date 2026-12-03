@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 import type { SpotifyTrack } from '@bitchord/shared/bridge';
 import type { Track } from '@/data/music/types';
 import { useSpotifyAuth, useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { tasteStore } from '@/playback/recommend/tasteStore';
 import { fetchSpotifyPlaylistInfo, fetchSpotifyPlaylists, fetchSpotifyTracks, matchToYouTube, pendingTrack } from './api';
 
 export function useSpotifyPlaylists() {
@@ -76,8 +77,13 @@ class PlaylistJob {
   private start() {
     if (this.state.status === 'loading' && !this.fetching && !this.source.length) {
       this.fetching = true;
+      let ingestedCount = 0;
       fetchSpotifyTracks(this.playlistId, (soFar, total) => {
         this.source = soFar;
+        if (soFar.length > ingestedCount) {
+          tasteStore.ingestSpotifyTracks(soFar.slice(ingestedCount));
+          ingestedCount = soFar.length;
+        }
         // Rows already matched keep their match; new ones join as pending.
         const rows = soFar.map((t, i) => this.state.rows[i] ?? pendingTrack(t));
         this.emit({ rows, total });
@@ -114,6 +120,19 @@ class PlaylistJob {
 }
 
 const jobs = new Map<string, PlaylistJob>();
+
+/** Matched playable YouTube tracks currently cached from opened Spotify playlists. */
+export function getCachedSpotifyTracks(): Track[] {
+  const tracks: Track[] = [];
+  for (const job of jobs.values()) {
+    for (const row of job.state.rows) {
+      if (!row.unavailable && !row.videoId.startsWith('spotify:')) {
+        tracks.push(row);
+      }
+    }
+  }
+  return tracks;
+}
 
 /** Per account and playlist: another account's rows are never shown. */
 export function useSpotifyRows(playlistId: string): SpotifyRows & { retry: () => void } {

@@ -1,4 +1,6 @@
 import type { YTMusic, YTNodes } from 'youtubei.js/web';
+import { isTauriDesktop } from '@/desktop/tauriBridge';
+import { getBridge } from '@/extension/bridge';
 import type { Candidate } from '@/playback/queue/builder';
 import { getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
@@ -370,6 +372,65 @@ export async function fetchRadio(videoId: string, minCandidates = 0): Promise<Ra
   }
 
   return { candidates, seedIsVideo };
+}
+
+export interface RelatedResult {
+  candidates: Candidate[];
+  similarArtists: string[];
+}
+
+/**
+ * Fetches tracks and similar artists from YouTube Music's watch "Related" tab.
+ * Fails softly with empty arrays when transport is unavailable or the track has no Related tab.
+ */
+export async function fetchRelatedTracks(videoId: string): Promise<RelatedResult> {
+  if (!videoId || (!isTauriDesktop() && !getBridge())) {
+    return { candidates: [], similarArtists: [] };
+  }
+  try {
+    const yt = await getMusicClient();
+    const related = await yt.music.getRelated(videoId);
+    const contents = (related as unknown as { contents?: readonly unknown[] } | undefined)?.contents;
+    if (!Array.isArray(contents) || contents.length === 0) {
+      return { candidates: [], similarArtists: [] };
+    }
+    const shelves = mapShelves(contents);
+    const candidates: Candidate[] = [];
+    const seenVideoIds = new Set<string>();
+    const similarArtists: string[] = [];
+    const seenArtists = new Set<string>();
+
+    for (const shelf of shelves) {
+      for (const item of shelf.items) {
+        if (item.kind === 'song' || item.kind === 'video') {
+          if (!item.id || seenVideoIds.has(item.id)) continue;
+          seenVideoIds.add(item.id);
+          candidates.push({
+            track: {
+              videoId: item.id,
+              title: item.title,
+              artists: item.artists,
+              album: item.album,
+              durationSec: item.durationSec,
+              explicit: item.explicit,
+              thumbnail: item.thumbnail,
+              index: null,
+              plays: null,
+            },
+            isVideo: item.kind === 'video' || item.wide,
+          });
+        } else if (item.kind === 'artist') {
+          const normalized = normalizedArtistName(item.title);
+          if (!normalized || seenArtists.has(normalized)) continue;
+          seenArtists.add(normalized);
+          similarArtists.push(normalized);
+        }
+      }
+    }
+    return { candidates, similarArtists };
+  } catch {
+    return { candidates: [], similarArtists: [] };
+  }
 }
 
 /**

@@ -23,7 +23,18 @@ import { DESKTOP_AUDIO_DEVICES_KEY } from '@/desktop/useDesktopAudioDevices';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
-import { extendStation } from '@/playback/queue/builder';
+import { artistLine } from '@/playback/queue/builder';
+import { gatherCandidates } from '@/playback/recommend/candidateSources';
+import { selectSmartQueue, type SonicHint } from '@/playback/recommend/ranker';
+import { buildTasteProfile } from '@/playback/recommend/tasteProfile';
+import {
+  AUTOPLAY_MODE_CHOICES,
+  DEFAULT_AUTOPLAY_MODE,
+  extractArtistKeys,
+  normalizeAutoplayMode,
+  tasteStore,
+  type AutoplayMode,
+} from '@/playback/recommend/tasteStore';
 import {
   applyJump,
   asEntry,
@@ -71,6 +82,13 @@ export const DEFAULT_AUTOPLAY_QUEUE_SIZE = 20;
 const MIN_AUTOPLAY_QUEUE_SIZE = 5;
 const MAX_AUTOPLAY_QUEUE_SIZE = 50;
 
+export {
+  AUTOPLAY_MODE_CHOICES,
+  DEFAULT_AUTOPLAY_MODE,
+  normalizeAutoplayMode,
+  type AutoplayMode,
+};
+
 /** Validates and clamps a persisted or user-selected AutoPlay upcoming queue count. */
 export function normalizeAutoplayQueueSize(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_AUTOPLAY_QUEUE_SIZE;
@@ -86,6 +104,8 @@ interface Settings {
   repeat: RepeatMode;
   /** Keep playing similar music (YouTube Music radio) when the queue runs out. */
   autoplay: boolean;
+  /** How aggressively AutoPlay leans toward familiar favorites vs fresh discovery. */
+  autoplayMode: AutoplayMode;
   /** Maximum number of AutoPlay tracks kept queued ahead of the current track. */
   autoplayQueueSize: number;
   volume: number;
@@ -166,7 +186,11 @@ interface PlayerState extends Settings {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setAutoplay: (on: boolean) => void;
+  setAutoplayMode: (mode: AutoplayMode) => void;
   setAutoplayQueueSize: (size: number) => void;
+  refreshAutoplay: () => void;
+  dislikeAutoplayTrack: (at: number) => void;
+  resetRecommendationMemory: () => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setCrossfade: (seconds: number) => void;
@@ -197,6 +221,7 @@ const DEFAULT_SETTINGS: Settings = {
   shuffle: false,
   repeat: 'off',
   autoplay: true,
+  autoplayMode: DEFAULT_AUTOPLAY_MODE,
   autoplayQueueSize: DEFAULT_AUTOPLAY_QUEUE_SIZE,
   volume: 1,
   muted: false,
@@ -234,6 +259,7 @@ function loadSettings(): Settings {
     const resolved: Settings = {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      autoplayMode: normalizeAutoplayMode(parsed.autoplayMode),
       autoplayQueueSize: normalizeAutoplayQueueSize(parsed.autoplayQueueSize),
       directSourceStream: migratedDirect,
       preferUsbDac: migratedPreferUsb,
@@ -256,6 +282,7 @@ function saveSettings(state: Settings) {
     shuffle,
     repeat,
     autoplay,
+    autoplayMode,
     autoplayQueueSize,
     volume,
     muted,
@@ -281,6 +308,7 @@ function saveSettings(state: Settings) {
       shuffle,
       repeat,
       autoplay,
+      autoplayMode,
       autoplayQueueSize,
       volume,
       muted,
@@ -851,6 +879,9 @@ function automixHandoff() {
   if (!decks) return;
   const loaded = mixLoaded;
   mixLoaded = null;
+  const before = usePlayer.getState();
+  const prevEntry = before.queue[before.index];
+  if (prevEntry) recordNaturalCompletion(prevEntry);
   const plan = planNext(true);
   const entry = plan?.kind === 'index' ? plan.queue[plan.index] : undefined;
   if (!plan || plan.kind !== 'index' || !entry || !loaded || entry.track.videoId !== loaded.videoId) {
@@ -1054,6 +1085,11 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   playTracks(tracks, startIndex, source) {
     if (!tracks.length) return;
     const { queue, index, shuffle } = get();
+    consecutiveAutoplaySkips = 0;
+    sessionSkippedArtists.clear();
+    pivotAnchorTrack = null;
+    const picked = tracks[Math.min(Math.max(startIndex, 0), tracks.length - 1)];
+    if (picked) tasteStore.recordManualIntent(picked);
     const built = buildContextQueue(queue, index, tracks, startIndex, source);
     if (shuffle) {
       canonical = positions(built.timeline);
@@ -1069,6 +1105,10 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   playTrack(track, source) {
     const { queue, index } = get();
+    consecutiveAutoplaySkips = 0;
+    sessionSkippedArtists.clear();
+    pivotAnchorTrack = null;
+    tasteStore.recordManualIntent(track);
     canonical = null;
     set({ queue: buildOneOffQueue(queue, index, track, source) });
     void startAt(0);
@@ -1103,8 +1143,17 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   jumpTo(target) {
-    const { queue, index } = get();
+    const { queue, index, status } = get();
     if (target === index) return;
+    const currentEntry = queue[index];
+    const targetEntry = queue[target];
+    if (target > index && currentEntry) {
+      recordManualAdvanceOutcome(currentEntry, status, { allowPivot: false });
+    }
+    if (targetEntry) {
+      tasteStore.recordManualIntent(targetEntry.track, 1.4);
+      consecutiveAutoplaySkips = 0;
+    }
     const jumped = applyJump(queue, index, target);
     if (!jumped) return;
     set({ queue: jumped.timeline });
@@ -1115,6 +1164,10 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   removeAt(at) {
     const { queue, index } = get();
     if (at === index || at < 0 || at >= queue.length) return;
+    const removed = queue[at];
+    if (removed?.tier === 'autoplay') {
+      tasteStore.recordRemovedFromQueue(removed.track);
+    }
     set({ queue: queue.filter((_, i) => i !== at), index: at < index ? index - 1 : index });
     void refillAutoplay();
     intent();
@@ -1328,6 +1381,23 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     }
   },
 
+  setAutoplayMode(mode) {
+    const autoplayMode = normalizeAutoplayMode(mode);
+    set({ autoplayMode });
+    saveSettings(get());
+    const { autoplay, repeat, queue, index } = get();
+    if (partyHooks?.inParty()) return;
+    if (index >= 0) {
+      const pruned = queue.filter((entry, i) => i <= index || entry.tier !== 'autoplay');
+      if (pruned.length !== queue.length) set({ queue: pruned });
+    }
+    exhaustedSeeds.clear();
+    autoplaySeed = null;
+    if (autoplay && repeat === 'off' && index >= 0) {
+      void (refilling ? refilling.then(() => refillAutoplay(true)) : refillAutoplay(true));
+    }
+  },
+
   setAutoplayQueueSize(size) {
     const autoplayQueueSize = normalizeAutoplayQueueSize(size);
     set({ autoplayQueueSize });
@@ -1345,6 +1415,53 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       }
     }
     if (autoplay && repeat === 'off' && index >= 0) {
+      void (refilling ? refilling.then(() => refillAutoplay(true)) : refillAutoplay(true));
+    }
+  },
+
+  refreshAutoplay() {
+    const { autoplay, repeat, queue, index } = get();
+    if (!autoplay || repeat !== 'off' || index < 0 || partyHooks?.inParty()) return;
+    const pruned = queue.filter((entry, i) => i <= index || entry.tier !== 'autoplay');
+    if (pruned.length !== queue.length) set({ queue: pruned });
+    consecutiveAutoplaySkips = 0;
+    exhaustedSeeds.clear();
+    autoplaySeed = null;
+    void (refilling ? refilling.then(() => refillAutoplay(true)) : refillAutoplay(true));
+    intent();
+  },
+
+  dislikeAutoplayTrack(at) {
+    if (partyHooks?.inParty()) return;
+    const { queue, index, autoplay, repeat } = get();
+    if (at === index || at < 0 || at >= queue.length) return;
+    const entry = queue[at];
+    if (!entry) return;
+    tasteStore.recordDislike(entry.track);
+    for (const key of extractArtistKeys(artistLine(entry.track))) {
+      sessionSkippedArtists.add(key);
+    }
+    set({ queue: queue.filter((_, i) => i !== at), index: at < index ? index - 1 : index });
+    autoplaySeed = null;
+    if (autoplay && repeat === 'off' && index >= 0) {
+      void (refilling ? refilling.then(() => refillAutoplay(true)) : refillAutoplay(true));
+    }
+    intent();
+  },
+
+  resetRecommendationMemory() {
+    tasteStore.resetFeedback();
+    lastCompletedTrack = null;
+    lastRecordedEntryId = null;
+    consecutiveAutoplaySkips = 0;
+    sessionSkippedArtists.clear();
+    pivotAnchorTrack = null;
+    exhaustedSeeds.clear();
+    autoplaySeed = null;
+    const { autoplay, repeat, queue, index } = get();
+    if (autoplay && repeat === 'off' && index >= 0 && !partyHooks?.inParty()) {
+      const pruned = queue.filter((entry, i) => i <= index || entry.tier !== 'autoplay');
+      if (pruned.length !== queue.length) set({ queue: pruned });
       void (refilling ? refilling.then(() => refillAutoplay(true)) : refillAutoplay(true));
     }
   },
@@ -1523,6 +1640,7 @@ function positions(queue: readonly QueueEntry[]): Map<string, number> {
 
 function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean) {
   if (!tracks.length) return;
+  for (const track of tracks) tasteStore.recordManualIntent(track, 1.2);
   const { queue, index } = usePlayer.getState();
   const entries = tracks.map((t) => asEntry(t, 'user', source));
   if (index < 0) {
@@ -2102,6 +2220,8 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
   const entry = state.queue[at];
   if (!entry) return;
   restoredPositionSec = null;
+  trackStartedAtMs = Date.now();
+  lastRecordedEntryId = null;
   cancelQualityUpgrade();
   cancelCrossfade();
   const token = ++loadToken;
@@ -2414,6 +2534,24 @@ function planNext(auto: boolean): NextPlan | null {
 }
 
 async function advance(auto: boolean): Promise<void> {
+  const before = usePlayer.getState();
+  const currentEntry = before.queue[before.index];
+  if (auto) {
+    if (currentEntry && before.status !== 'error') {
+      recordNaturalCompletion(currentEntry);
+    }
+  } else if (currentEntry) {
+    const pivoted = recordManualAdvanceOutcome(currentEntry, before.status, { allowPivot: true });
+    if (pivoted) {
+      if (refilling) await refilling.catch(() => {});
+      const latest = usePlayer.getState();
+      usePlayer.setState({
+        queue: latest.queue.filter((e, i) => i <= latest.index || e.tier !== 'autoplay'),
+      });
+      exhaustedSeeds.clear();
+      autoplaySeed = null;
+    }
+  }
   let plan = planNext(auto);
   if (!plan && usePlayer.getState().autoplay) {
     await refillAutoplay(true);
@@ -2443,7 +2581,12 @@ async function advance(auto: boolean): Promise<void> {
 
 /** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
 function afterTrackStarted() {
+  trackStartedAtMs = Date.now();
   const { queue, index } = usePlayer.getState();
+  const currentEntry = queue[index];
+  if (currentEntry) {
+    tasteStore.recordPlayed(currentEntry.track);
+  }
   const played = new Set(playedUserQueueIndices(queue.map((e) => e.tier), index));
   if (played.size) {
     usePlayer.setState({
@@ -2467,6 +2610,102 @@ let refilling: Promise<void> | null = null;
 let autoplaySeed: string | null = null;
 /** Seeds that gave nothing new, so the same empty radio isn't asked for again. */
 const exhaustedSeeds = new Set<string>();
+let trackStartedAtMs = 0;
+let lastCompletedTrack: Track | null = null;
+let lastRecordedEntryId: string | null = null;
+let consecutiveAutoplaySkips = 0;
+const sessionSkippedArtists = new Set<string>();
+let pivotAnchorTrack: Track | null = null;
+
+function measuredPlayedSeconds(): { playedSec: number; durationSec: number | null } {
+  const head = getPlayhead();
+  const elapsedFallback = trackStartedAtMs > 0 ? Math.max(0, (Date.now() - trackStartedAtMs) / 1000) : 0;
+  const playedSec = head && head.sec > 0 ? head.sec : elapsedFallback;
+  const npDuration = usePlayer.getState().nowPlaying?.durationSec ?? 0;
+  const durationSec = npDuration > 0 ? npDuration : null;
+  return { playedSec, durationSec };
+}
+
+function recordNaturalCompletion(entry: QueueEntry): void {
+  if (lastRecordedEntryId === entry.entryId) return;
+  lastRecordedEntryId = entry.entryId;
+  const { durationSec } = measuredPlayedSeconds();
+  const resolvedDuration = entry.track.durationSec ?? durationSec ?? 180;
+  tasteStore.recordCompletion(entry.track, 1.0, Math.max(resolvedDuration, 120), lastCompletedTrack);
+  lastCompletedTrack = entry.track;
+  consecutiveAutoplaySkips = 0;
+}
+
+function recordManualAdvanceOutcome(
+  entry: QueueEntry,
+  status: PlayerStatus,
+  opts: { allowPivot: boolean },
+): boolean {
+  if (lastRecordedEntryId === entry.entryId || status === 'error') return false;
+  const head = getPlayhead();
+  const hasPlayed = status === 'playing' || (head !== null && head.sec > 0.5);
+  if (!hasPlayed) return false;
+
+  lastRecordedEntryId = entry.entryId;
+  const { playedSec, durationSec: playheadDuration } = measuredPlayedSeconds();
+  const durationSec = entry.track.durationSec ?? playheadDuration;
+
+  const completed = tasteStore.recordCompletion(
+    entry.track,
+    durationSec && durationSec > 0 ? playedSec / durationSec : 0,
+    playedSec,
+    lastCompletedTrack,
+  );
+  if (completed) {
+    lastCompletedTrack = entry.track;
+    consecutiveAutoplaySkips = 0;
+    return false;
+  }
+
+  const skippedEarly = tasteStore.recordEarlySkip(entry.track, playedSec, durationSec);
+  if (!skippedEarly || entry.tier !== 'autoplay') return false;
+
+  consecutiveAutoplaySkips += 1;
+  for (const key of extractArtistKeys(artistLine(entry.track))) {
+    sessionSkippedArtists.add(key);
+  }
+  if (opts.allowPivot && consecutiveAutoplaySkips >= 2) {
+    consecutiveAutoplaySkips = 0;
+    const { queue, index } = usePlayer.getState();
+    const fallbackAnchor =
+      lastCompletedTrack ??
+      queue
+        .slice(0, index)
+        .reverse()
+        .find((e) => e.tier !== 'autoplay')?.track ??
+      null;
+    pivotAnchorTrack = fallbackAnchor;
+    return true;
+  }
+  return false;
+}
+
+async function readOptionalAutomixHints(ids: readonly string[]): Promise<Map<string, SonicHint> | undefined> {
+  if (typeof indexedDB === 'undefined' || (!usePlayer.getState().automix && !graph)) return undefined;
+  try {
+    const { getAnalysis } = await import('@/playback/automix/db');
+    const unique = [...new Set(ids)].slice(0, 36);
+    const results = await Promise.race([
+      Promise.all(unique.map((id) => getAnalysis(id).catch(() => undefined))),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 40)),
+    ]);
+    if (!results) return undefined;
+    const map = new Map<string, SonicHint>();
+    unique.forEach((id, i) => {
+      const a = results[i];
+      if (!a || a.bpm === null) return;
+      map.set(id, { bpm: a.bpm, energyMean: a.energy });
+    });
+    return map.size > 0 ? map : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * [anySeed]: when the playing track's radio has nothing new left, seed from
@@ -2481,9 +2720,10 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const targetQueued = normalizeAutoplayQueueSize(autoplayQueueSize);
   const needed = targetQueued - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
   if (needed <= 0) return Promise.resolve();
-  // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
+  // Seeded from the playing track (or pivot anchor after repeated skips), not the queue's tail.
   const playing = queue[index]?.track;
-  let seed = playing;
+  const pivot = pivotAnchorTrack;
+  let seed = pivot ?? playing;
   if (seed && exhaustedSeeds.has(seed.videoId) && anySeed) {
     seed = queue
       .slice(0, index)
@@ -2492,39 +2732,58 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   }
   if (!playing || !seed || exhaustedSeeds.has(seed.videoId)) return Promise.resolve();
   if (!force && autoplaySeed === seed.videoId) return Promise.resolve();
-  autoplaySeed = seed.videoId;
+  autoplaySeed = pivot ? null : seed.videoId;
+  pivotAnchorTrack = null;
+  const seedTrack = seed;
+  const playingId = playing.videoId;
   refilling ??= (async () => {
     try {
-      const { fetchRadio } = await import('@/data/music/api');
-      const { candidates, seedIsVideo } = await fetchRadio(
-        seed.videoId,
-        needed + Math.max(10, Math.min(queue.length, 30)),
-      );
+      const profile = await buildTasteProfile();
+      const snapshotBefore = usePlayer.getState();
+      const pool = await gatherCandidates({
+        seed: seedTrack,
+        sessionAnchor: lastCompletedTrack,
+        existingTracks: snapshotBefore.queue.map((e) => e.track),
+        targetCount: needed,
+        profile,
+      });
       const current = usePlayer.getState();
       const latestNeeded =
         normalizeAutoplayQueueSize(current.autoplayQueueSize) -
         current.queue.slice(current.index + 1).filter((e) => e.tier === 'autoplay').length;
       if (latestNeeded <= 0) return;
-      const extra = extendStation(
-        current.queue.map((e) => e.track),
-        candidates,
-        latestNeeded,
-        seedIsVideo,
-      );
+
+      const automixMeta = await readOptionalAutomixHints([
+        seedTrack.videoId,
+        ...pool.items.slice(0, 35).map((item) => item.track.videoId),
+      ]);
+      const ranked = selectSmartQueue({
+        seed: seedTrack,
+        sessionAnchor: lastCompletedTrack,
+        existing: current.queue.map((e) => e.track),
+        pool,
+        profile,
+        mode: current.autoplayMode,
+        limit: latestNeeded,
+        sessionSkippedArtists,
+        automixMeta,
+      });
+      const extra = ranked.map((r) => r.track);
       if (!extra.length) {
-        exhaustedSeeds.add(seed.videoId);
+        exhaustedSeeds.add(seedTrack.videoId);
         return;
       }
-      const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
+      const sourceId = pool.resolvedSeedVideoId ?? seedTrack.videoId;
+      const source: QueueSource = { title: `${seedTrack.title} Radio`, type: 'radio', id: `RDAMVM${sourceId}` };
       // Still on the same track? One that moved on gets its own top-up.
-      if (current.queue[current.index]?.track.videoId !== playing.videoId || !current.autoplay) {
+      if (current.queue[current.index]?.track.videoId !== playingId || !current.autoplay) {
         autoplaySeed = null;
         return;
       }
       usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
-      trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}'s radio`, seed.videoId);
+      trackLog.i(`AutoPlay added ${extra.length} personalized tracks (${current.autoplayMode}) from ${seedTrack.title}`, seedTrack.videoId);
     } catch (error) {
-      trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seed.videoId);
+      trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seedTrack.videoId);
       autoplaySeed = null;
     } finally {
       refilling = null;

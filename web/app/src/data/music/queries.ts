@@ -33,6 +33,7 @@ import {
 } from './api';
 import { isLibrarySection, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './library';
 import type { AlbumPage, BrowseLink, BrowsePage, HeaderInfo, PlaylistPage, Shelf, Track } from './types';
+import { tasteStore } from '@/playback/recommend/tasteStore';
 
 // TanStack Query for every browse request (prompt §1: caching, dedupe,
 // retries). YouTube requests need the extension, so every query waits for it;
@@ -209,13 +210,22 @@ export function useLikeStatus(videoId: string | null) {
   });
 }
 
+export interface LikeMutationInput {
+  videoId: string;
+  liked: boolean;
+  track?: Pick<Track, 'title' | 'artists'>;
+}
+
 /** Like or unlike, shown at once and put back if YouTube refuses. */
 export function useSetLiked() {
   return useMutation({
-    mutationFn: ({ videoId, liked }: { videoId: string; liked: boolean }) => setTrackLiked(videoId, liked),
-    onMutate: ({ videoId, liked }) => {
+    mutationFn: ({ videoId, liked }: LikeMutationInput) => setTrackLiked(videoId, liked),
+    onMutate: ({ videoId, liked, track }) => {
       const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), liked ? 'LIKE' : 'INDIFFERENT');
+      if (track) {
+        tasteStore.recordLike({ videoId, title: track.title, artists: track.artists }, liked);
+      }
       return { previous };
     },
     onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),

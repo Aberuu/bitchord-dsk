@@ -1,5 +1,6 @@
 import { StarFilledIcon, StarIcon } from '@/components/icons/Transport';
 import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
+import { usePlayer } from '@/state/player';
 
 interface FavoriteButtonProps {
   videoId: string | null;
@@ -26,7 +27,14 @@ export function FavoriteButton({ videoId, className, size = 18 }: FavoriteButton
       disabled={status.isPending}
       onClick={(event) => {
         event.stopPropagation();
-        setLiked.mutate({ videoId, liked: !liked });
+        const { queue, index, nowPlaying } = usePlayer.getState();
+        const queued = queue[index]?.track.videoId === videoId ? queue[index]!.track : queue.find((e) => e.track.videoId === videoId)?.track;
+        const trackMeta = queued
+          ? { title: queued.title, artists: queued.artists }
+          : nowPlaying?.videoId === videoId
+            ? { title: nowPlaying.title, artists: nowPlaying.artist ? [{ name: nowPlaying.artist, id: null }] : [] }
+            : undefined;
+        setLiked.mutate({ videoId, liked: !liked, track: trackMeta });
       }}
     >
       {liked ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}

@@ -67,7 +67,11 @@ function AccountItems({ track, onClose, onPlaylists }: { track: Track; onClose: 
         icon={<Star size={15} fill={liked ? 'currentColor' : 'none'} />}
         disabled={status.isPending}
         onSelect={() => {
-          setLiked.mutate({ videoId: track.videoId, liked: !liked });
+          setLiked.mutate({
+            videoId: track.videoId,
+            liked: !liked,
+            track: { title: track.title, artists: track.artists },
+          });
           onClose();
         }}
       >

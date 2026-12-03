@@ -13,7 +13,7 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PillRangeSlider } from '@/components/PillRangeSlider';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { Select } from '@/components/Select';
@@ -35,9 +35,15 @@ import { useBitPerfectUi } from '@/desktop/useBitPerfectUi';
 import { refreshDesktopAudioState, useDesktopAudioDevices } from '@/desktop/useDesktopAudioDevices';
 import { AUTOMIX_BARS } from '@/playback/automix/choices';
 import {
+  AUTOPLAY_MODE_DESCRIPTIONS,
+  AUTOPLAY_MODE_LABELS,
+} from '@/playback/recommend/tasteStore';
+import {
+  AUTOPLAY_MODE_CHOICES,
   AUTOPLAY_QUEUE_SIZE_CHOICES,
   usePlayer,
   type AutomixPerformance,
+  type AutoplayMode,
   type OutputPrecision,
 } from '@/state/player';
 import { useUi } from '@/state/ui';
@@ -84,6 +90,7 @@ export default function PlaybackSettingsPage() {
   const skipSilence = usePlayer((s) => s.skipSilence);
   const spatialAudio = usePlayer((s) => s.spatialAudio);
   const autoplay = usePlayer((s) => s.autoplay);
+  const autoplayMode = usePlayer((s) => s.autoplayMode);
   const autoplayQueueSize = usePlayer((s) => s.autoplayQueueSize);
   const playbackRate = usePlayer((s) => s.playbackRate);
   const sleepTimerEndMs = usePlayer((s) => s.sleepTimerEndMs);
@@ -101,7 +108,9 @@ export default function PlaybackSettingsPage() {
     setSkipSilence,
     setSpatialAudio,
     setAutoplay,
+    setAutoplayMode,
     setAutoplayQueueSize,
+    resetRecommendationMemory,
     setPlaybackRate,
     setSleepTimer,
   } = usePlayer.getState();
@@ -113,6 +122,14 @@ export default function PlaybackSettingsPage() {
   const { lockDspFeatures } = useBitPerfectUi();
   const [pendingOutputMode, setPendingOutputMode] = useState<OutputMode | null>(null);
   const [asioPanelError, setAsioPanelError] = useState<string | null>(null);
+  const [memoryCleared, setMemoryCleared] = useState(false);
+  const memoryResetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (memoryResetTimerRef.current !== null) window.clearTimeout(memoryResetTimerRef.current);
+    };
+  }, []);
 
   const snap = snapQuery.data;
   const settings = snap?.settings;
@@ -705,6 +722,41 @@ export default function PlaybackSettingsPage() {
               onChange={setAutoplayQueueSize}
             />
           </label>
+          <label className={settingsUi.controlRow}>
+            <span className={settingsUi.rowText}>
+              <span>AutoPlay personalization</span>
+              <span className={settingsUi.rowDetail}>{AUTOPLAY_MODE_DESCRIPTIONS[autoplayMode]}</span>
+            </span>
+            <Select<AutoplayMode>
+              label="AutoPlay personalization"
+              value={autoplayMode}
+              options={AUTOPLAY_MODE_CHOICES.map((mode) => ({
+                value: mode,
+                label: AUTOPLAY_MODE_LABELS[mode],
+              }))}
+              onChange={setAutoplayMode}
+            />
+          </label>
+          <div className={settingsUi.row}>
+            <div className={settingsUi.rowText}>
+              <span>Recommendation memory</span>
+              <span className={settingsUi.rowDetail}>
+                Clears learned skips and vibe feedback without touching Replay stats
+              </span>
+            </div>
+            <button
+              type="button"
+              className={settingsUi.inlineButton}
+              onClick={() => {
+                resetRecommendationMemory();
+                setMemoryCleared(true);
+                if (memoryResetTimerRef.current !== null) window.clearTimeout(memoryResetTimerRef.current);
+                memoryResetTimerRef.current = window.setTimeout(() => setMemoryCleared(false), 2000);
+              }}
+            >
+              {memoryCleared ? 'Cleared' : 'Reset'}
+            </button>
+          </div>
           <label
             className={`${settingsUi.controlRow} ${bypassedRowClasses(dspLocked)}`}
             aria-disabled={dspLocked || undefined}
