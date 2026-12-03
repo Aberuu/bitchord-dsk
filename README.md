@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.62.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.62.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.63.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.63.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,8 +17,8 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.62.0`
-> **BitChord Desktop v1.62.0 is now available for Windows!**
+> ### 🎉 Release `v1.63.0`
+> **BitChord Desktop v1.63.0 is now available for Windows!**
 > Full native Rust/Tauri 2 playback pipeline (CPAL/WASAPI/ASIO & DSD DoP), Bit-Perfect bypass, 10-band Web Audio EQ, synced lyrics, listening stats & Replay, CastV2/DLNA, external sources (`core-sources`), mobile sync, auto-updater, and deep Windows integration.
 
 ---
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.62.0`)
+## 🚦 Release & Feature Status (`v1.63.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -260,7 +260,11 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.62.0` (Current Release — `push 3` / `A` Bump)
+### `v1.63.0` (Current Release — `push 3` / `A` Bump)
+- **Custom Albums:** Added custom album creation & management (`CustomAlbumPage`, `AlbumEditorModal`, `customAlbumsDb`) integrated into `Sidebar`, `LibraryOverviewPage`, and `TrackMenu`.
+- **Smart Recommendations:** Refined recommendation candidate sources and ranking (`candidateSources.ts`, `ranker.ts`, + tests).
+
+### `v1.62.0` (`push 3` / `A` Bump)
 - **Smart Recommendations & Autoplay:** Added the `playback/recommend` engine, integrated preference/history-aware track recommendations into `UpNext` and `player.ts`, and added recommendation controls in `PlaybackSettingsPage`.
 
 ### `v1.61.4` (Minor / `Z` Bump)

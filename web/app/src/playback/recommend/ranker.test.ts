@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Track } from '@/data/music/types';
-import type { CandidateOrigin, CandidatePool } from './candidateSources';
+import { gatherCandidates, type CandidateOrigin, type CandidatePool } from './candidateSources';
 import { selectSmartQueue } from './ranker';
 import type { TasteProfile } from './tasteProfile';
 import { trackSignature } from './tasteStore';
+import * as musicApi from '@/data/music/api';
 
 function track(videoId: string, artist: string, title = `Song ${videoId}`): Track {
   return {
@@ -57,6 +58,7 @@ describe('Smart AutoPlay ranker', () => {
     const pool: CandidatePool = {
       seedIsVideo: false,
       similarArtists: new Set(['keshi']),
+      vibeArtists: new Set(['lany', 'keshi', 'random one']),
       resolvedSeedVideoId: 'seed',
       items: [
         origin(track('c_generic', 'Random One'), new Set(['primary_radio']), 0),
@@ -88,6 +90,7 @@ describe('Smart AutoPlay ranker', () => {
     const pool: CandidatePool = {
       seedIsVideo: false,
       similarArtists: new Set(['fresh artist']),
+      vibeArtists: new Set(['joji', 'artist b', 'fresh artist']),
       resolvedSeedVideoId: 'seed',
       items: [
         origin(track('already_known', 'Artist B', 'Old Favorite'), new Set(['primary_radio']), 1),
@@ -119,6 +122,7 @@ describe('Smart AutoPlay ranker', () => {
     const pool: CandidatePool = {
       seedIsVideo: false,
       similarArtists: new Set(),
+      vibeArtists: new Set(['seed artist', 'repeat artist', 'distinct a', 'distinct b', 'distinct c']),
       resolvedSeedVideoId: 'seed',
       items: [
         origin(track('blocked_id', 'Blocked Artist'), new Set(['primary_radio']), 0),
@@ -149,11 +153,81 @@ describe('Smart AutoPlay ranker', () => {
     expect(repeatIndices[1]! - repeatIndices[0]!).toBeGreaterThanOrEqual(4);
   });
 
+  it('blocks off-genre user favorites (Tarot / Jefferson) during a Worship session while keeping Worship favorites', async () => {
+    const worshipSeed = track('w0', 'Hillsong UNITED', 'Oceans (Where Feet May Fail)');
+    const tarotFav = track('tarot_id', '.Feast', 'Tarot');
+    const jeffersonFav = track('jeff_id', 'Jefferson', 'Heavy Song');
+    const worshipFav = track('w_fav', 'Elevation Worship', 'Graves Into Gardens');
+
+    const profile = emptyProfile();
+    profile.artistScores.set('.feast', 1.0);
+    profile.artistScores.set('jefferson', 0.95);
+    profile.artistScores.set('elevation worship', 0.65);
+    profile.familiarTrackIds.add('tarot_id');
+    profile.familiarTrackIds.add('jeff_id');
+    profile.familiarTrackIds.add('w_fav');
+    profile.favoriteCandidates = [tarotFav, jeffersonFav, worshipFav];
+
+    const radioSpy = vi.spyOn(musicApi, 'fetchRadio').mockImplementation(async (vid) => {
+      if (vid === 'tarot_id') {
+        return {
+          seedIsVideo: false,
+          candidates: [
+            { track: tarotFav, isVideo: false },
+            { track: jeffersonFav, isVideo: false },
+          ],
+        };
+      }
+      return {
+        seedIsVideo: false,
+        candidates: [
+          { track: track('w1', 'Bethel Music', 'Goodness of God'), isVideo: false },
+          { track: track('w2', 'Maverick City Music', 'Jireh'), isVideo: false },
+        ],
+      };
+    });
+    const relatedSpy = vi.spyOn(musicApi, 'fetchRelatedTracks').mockResolvedValue({
+      candidates: [{ track: track('w3', 'Phil Wickham', 'Battle Belongs'), isVideo: false }],
+      similarArtists: ['Elevation Worship', 'Bethel Music'],
+    });
+
+    try {
+      const pool = await gatherCandidates({
+        seed: worshipSeed,
+        sessionAnchor: tarotFav,
+        existingTracks: [worshipSeed],
+        targetCount: 10,
+        profile,
+      });
+
+      const picks = selectSmartQueue({
+        seed: worshipSeed,
+        sessionAnchor: tarotFav,
+        existing: [worshipSeed],
+        pool,
+        profile,
+        mode: 'familiar',
+        limit: 10,
+        random: () => 0.1,
+      });
+
+      const ids = picks.map((p) => p.track.videoId);
+      expect(ids).not.toContain('tarot_id');
+      expect(ids).not.toContain('jeff_id');
+      expect(ids).toContain('w_fav');
+      expect(ids).toContain('w1');
+    } finally {
+      radioSpy.mockRestore();
+      relatedSpy.mockRestore();
+    }
+  });
+
   it('works cleanly on a cold-start empty profile without dropping requested slots', () => {
     const seed = track('seed', 'Seed');
     const pool: CandidatePool = {
       seedIsVideo: false,
       similarArtists: new Set(),
+      vibeArtists: new Set(['seed', ...Array.from({ length: 15 }, (_, i) => `artist_${i}`)]),
       resolvedSeedVideoId: 'seed',
       items: Array.from({ length: 15 }, (_, i) =>
         origin(track(`track_${i}`, `Artist_${i}`), new Set(['primary_radio']), i),

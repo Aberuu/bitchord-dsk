@@ -103,7 +103,7 @@ describe('right-click context menu parity with 3-dot TrackMenu', () => {
     expect(menu?.style.top).toBe('220px');
 
     const items = Array.from(menu!.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-    expect(items.map((el) => el.textContent?.trim())).toEqual(['Play Next', 'Add to Queue']);
+    expect(items.map((el) => el.textContent?.trim())).toEqual(['Play Next', 'Add to Queue', 'Add to Album']);
 
     act(() => {
       items[0]!.click();
@@ -152,6 +152,7 @@ describe('right-click context menu parity with 3-dot TrackMenu', () => {
     expect(Array.from(menu!.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim())).toEqual([
       'Play Next',
       'Add to Queue',
+      'Add to Album',
     ]);
   });
 });

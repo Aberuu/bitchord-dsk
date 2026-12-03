@@ -14,6 +14,8 @@ import { useDiscordPresence } from '@/playback/discordPresence';
 import { startHistoryReporting } from '@/playback/historyReporting';
 import { startLivePresence } from '@/playback/livePresence';
 import { usePlayer } from '@/state/player';
+import { AlbumEditorModalHost } from '@/components/music/AlbumEditorModal';
+import { useCustomAlbums } from '@/state/customAlbums';
 import { useSources } from '@/state/sources';
 import { useUi } from '@/state/ui';
 import { AudioOutputModal } from './AudioOutputModal';
@@ -44,6 +46,7 @@ export function AppShell() {
   useDiscordPresence();
   useDesktopIntegrations();
   useEffect(() => {
+    void useCustomAlbums.getState().hydrate().catch(() => {});
     if (desktop) {
       void useSources.getState().loadFromBackend().catch(() => {});
     }
@@ -170,6 +173,7 @@ export function AppShell() {
       <AudioPipelineDialog />
       <CastModal />
       <ShortcutsModal />
+      <AlbumEditorModalHost />
       <QuickSignInModal />
       <DesktopPairMobileModal />
       <UpdateBannerAndGate />

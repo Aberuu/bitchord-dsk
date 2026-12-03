@@ -45,15 +45,15 @@ const TARGET_FAMILIAR_RATIO: Record<AutoplayMode, number> = {
 };
 
 const ARTIST_AFFINITY_WEIGHT: Record<AutoplayMode, number> = {
-  familiar: 32,
-  balanced: 24,
-  discovery: 14,
+  familiar: 16,
+  balanced: 11,
+  discovery: 6,
 };
 
 const FAMILIAR_TRACK_BONUS: Record<AutoplayMode, number> = {
-  familiar: 14,
-  balanced: 6,
-  discovery: -6,
+  familiar: 8,
+  balanced: 4,
+  discovery: -5,
 };
 
 function bestArtistValue(artists: readonly string[], map: ReadonlyMap<string, number>, fallback = 0): number {
@@ -102,27 +102,27 @@ export function scoreCandidate(
   const seedArtists = new Set(extractArtistKeys(artistLine(seed)));
   const anchorArtists = sessionAnchor ? new Set(extractArtistKeys(artistLine(sessionAnchor))) : new Set<string>();
 
-  // 1. Context & multi-source consensus (0..36)
+  // 1. Context & multi-source consensus (0..56): primary vibe stays authoritative.
   let contextScore = 0;
   if (origin.primaryRank !== null) {
-    contextScore += 22 * Math.exp(-origin.primaryRank / 18);
+    contextScore += 36 * Math.exp(-origin.primaryRank / 20);
   }
   if (origin.sources.has('related')) {
-    contextScore += 13;
+    contextScore += 16;
   }
   if (origin.sources.has('session_anchor')) {
     const rankFactor = origin.anchorRank !== null ? Math.exp(-origin.anchorRank / 20) : 0.7;
-    contextScore += 11 * rankFactor;
+    contextScore += 10 * rankFactor;
   }
   if (origin.sources.size >= 2) {
-    contextScore += 9;
+    contextScore += 10;
   }
   if (artists.some((a) => pool.similarArtists.has(a))) {
     contextScore += 8;
   }
-  contextScore = Math.min(36, contextScore);
+  contextScore = Math.min(56, contextScore);
 
-  // 2. Personal taste affinity (Spotify + Replay + Library + Likes)
+  // 2. Personal taste affinity (re-ranks within the active vibe)
   const affinityNorm = bestArtistValue(artists, profile.artistScores, 0);
   let affinityScore = affinityNorm * ARTIST_AFFINITY_WEIGHT[mode];
 
@@ -134,16 +134,18 @@ export function scoreCandidate(
     affinityScore += FAMILIAR_TRACK_BONUS[mode];
   }
 
-  // Co-occurrence boost from past completed listening sessions
+  // Co-occurrence applies only to candidates already rooted in the current track's radio or related set.
   let coocSum = 0;
-  for (const fromArtist of [...seedArtists, ...anchorArtists]) {
-    const neighbors = profile.cooccurrence[fromArtist];
-    if (!neighbors) continue;
-    for (const toArtist of artists) {
-      coocSum += neighbors[toArtist] ?? 0;
+  if (origin.sources.has('primary_radio') || origin.sources.has('related')) {
+    for (const fromArtist of [...seedArtists, ...anchorArtists]) {
+      const neighbors = profile.cooccurrence[fromArtist];
+      if (!neighbors) continue;
+      for (const toArtist of artists) {
+        coocSum += neighbors[toArtist] ?? 0;
+      }
     }
+    affinityScore += Math.min(5, Math.log1p(coocSum) * 2.5);
   }
-  affinityScore += Math.min(10, Math.log1p(coocSum) * 4.5);
 
   // 3. Behavioral feedback (completions, likes, early skips, session skips)
   let behaviorScore = 0;
@@ -239,11 +241,17 @@ export function selectSmartQueue(opts: RankOptions): RankedCandidate[] {
   const matchingFormat = pool.items.filter((item) => item.isVideo === pool.seedIsVideo);
   const preferredPool = matchingFormat.length > 0 ? matchingFormat : pool.items;
 
-  const eligible = preferredPool.filter(
-    (item) =>
-      !profile.blockedTrackIds.has(item.track.videoId) &&
-      !takenTracks.some((t) => isSameRecording(t, item.track)),
-  );
+  const eligible = preferredPool.filter((item) => {
+    if (profile.blockedTrackIds.has(item.track.videoId)) return false;
+    if (takenTracks.some((t) => isSameRecording(t, item.track))) return false;
+    // Strict On-Vibe Gate: candidates must belong to the active track's radio, related list, or vibe artists.
+    const itemArtists = extractArtistKeys(artistLine(item.track));
+    return (
+      item.sources.has('primary_radio') ||
+      item.sources.has('related') ||
+      itemArtists.some((a) => pool.vibeArtists.has(a))
+    );
+  });
 
   if (eligible.length === 0) return [];
 
@@ -280,7 +288,7 @@ export function selectSmartQueue(opts: RankOptions): RankedCandidate[] {
           if (minSpacing > 0 && item.artists.some((a) => recentBlocked.has(a))) continue;
         }
 
-        const pacingBonus = item.isFamiliar === wantFamiliar ? 6 : 0;
+        const pacingBonus = item.isFamiliar === wantFamiliar ? 3 : 0;
         roundCandidates.push({ item, effectiveScore: item.score + pacingBonus });
       }
 

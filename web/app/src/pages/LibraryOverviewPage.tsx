@@ -1,11 +1,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ChevronRight, Clock, Cloud, Download, FileMusic, HardDrive, ImageDown, Play, Smartphone, Upload } from 'lucide-react';
+import { ChevronRight, Clock, Cloud, Disc3, Download, FileMusic, HardDrive, ImageDown, Play, Plus, Smartphone, Upload } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SiSpotify } from 'react-icons/si';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useContextMenu } from '@/components/contextMenu';
 import { PageHeader } from '@/components/PageHeader';
 import { PrefetchLink } from '@/components/PrefetchLink';
+import { Artwork } from '@/components/music/Artwork';
 import { SquareLockup } from '@/components/music/Lockups';
 import { TrackMenu } from '@/components/music/TrackMenu';
 import { ReplayCardCarousel } from '@/components/replay/ReplayCardCarousel';
@@ -30,6 +31,7 @@ import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { useYtAuth } from '@/extension/useYtAuth';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
+import { albumCoverOf, useCustomAlbums } from '@/state/customAlbums';
 import { usePlayer } from '@/state/player';
 import { useSources } from '@/state/sources';
 import { seeAllGrid } from './pageStyles';
@@ -213,6 +215,14 @@ export default function LibraryOverviewPage() {
       void queryClient.invalidateQueries({ queryKey: ['desktop', 'stats'] });
     });
   }, []);
+
+  const customAlbums = useCustomAlbums((s) => s.albums);
+  const hydrateAlbums = useCustomAlbums((s) => s.hydrate);
+  const openCreateAlbum = useCustomAlbums((s) => s.openCreateAlbum);
+
+  useEffect(() => {
+    void hydrateAlbums().catch(() => {});
+  }, [hydrateAlbums]);
 
   const focusParam = searchParams.get('focus') as ReplayFocus | null;
 
@@ -684,6 +694,65 @@ export default function LibraryOverviewPage() {
           </div>
         </div>
       )}
+
+      <section className="mt-8" aria-label="My Albums">
+        <div className="mx-(--body-gutter) mb-3.5 flex items-center justify-between gap-3">
+          <h2 className="type-title-2-emphasized">My Albums</h2>
+          <button
+            type="button"
+            onClick={() => openCreateAlbum()}
+            className="inline-flex items-center gap-1.5 rounded-pill bg-quinary px-3.5 py-1.5 type-callout-emphasized text-primary transition-colors hover:bg-quaternary"
+          >
+            <Plus size={14} strokeWidth={2.2} aria-hidden="true" /> New Album
+          </button>
+        </div>
+
+        {customAlbums.length === 0 ? (
+          <div className="mx-(--body-gutter) flex max-w-[540px] items-center justify-between gap-4 rounded-[12px] bg-quinary px-5 py-4">
+            <div className="min-w-0">
+              <p className="type-body-emphasized text-primary">Create a custom album</p>
+              <p className="mt-0.5 type-callout text-secondary">
+                Group YouTube Music, Downloads, and Local tracks with custom artwork.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openCreateAlbum()}
+              className="flex-none rounded-pill bg-pill-bg px-4 py-1.5 type-callout-emphasized text-pill hover:opacity-90"
+            >
+              Create
+            </button>
+          </div>
+        ) : (
+          <ul className={seeAllGrid}>
+            {customAlbums.map((album) => {
+              const cover = albumCoverOf(album);
+              const countText = album.tracks.length === 1 ? '1 song' : `${album.tracks.length} songs`;
+              const subtitle = [album.artist, countText].filter(Boolean).join(' · ');
+              return (
+                <li key={album.id}>
+                  <PrefetchLink
+                    to={`/library/my-album/${encodeURIComponent(album.id)}`}
+                    className="group flex flex-col gap-1.5"
+                  >
+                    <div className="aspect-square w-full overflow-hidden rounded-[8px] bg-quaternary transition-transform duration-150 ease-out group-hover:scale-[1.02]">
+                      {cover ? (
+                        <Artwork src={cover} displayWidth={220} radius="8px" />
+                      ) : (
+                        <div className="grid size-full place-items-center text-tertiary">
+                          <Disc3 size={36} strokeWidth={1.6} aria-hidden="true" />
+                        </div>
+                      )}
+                    </div>
+                    <span className="truncate type-body-emphasized text-primary">{album.title}</span>
+                    <span className="truncate type-callout text-secondary">{subtitle}</span>
+                  </PrefetchLink>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       <section className="mt-8" aria-label="Playlists">
         <div className="mx-(--body-gutter) mb-3.5 flex items-center justify-between">

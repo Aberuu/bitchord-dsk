@@ -1,4 +1,4 @@
-import { Cloud, Download, FileMusic, HardDrive, ListMusic, Settings, SlidersHorizontal } from 'lucide-react';
+import { Cloud, Disc3, Download, FileMusic, HardDrive, ListMusic, Plus, Settings, SlidersHorizontal } from 'lucide-react';
 import { useEffect } from 'react';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
 import { DeveloperWatermark } from '@/components/DeveloperWatermark';
@@ -21,6 +21,7 @@ import { LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
 import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { albumCoverOf, useCustomAlbums } from '@/state/customAlbums';
 import { useSources } from '@/state/sources';
 import { useUi } from '@/state/ui';
 import { AccountButton } from './AccountButton';
@@ -93,6 +94,87 @@ function NavList({
         </li>
       ))}
     </ul>
+  );
+}
+
+function MyAlbumsNav({ compact, onNavigate }: { compact: boolean; onNavigate: () => void }) {
+  const albums = useCustomAlbums((s) => s.albums);
+  const hydrate = useCustomAlbums((s) => s.hydrate);
+  const openCreateAlbum = useCustomAlbums((s) => s.openCreateAlbum);
+
+  useEffect(() => {
+    void hydrate().catch(() => {});
+  }, [hydrate]);
+
+  return (
+    <>
+      <div className="mt-4 flex items-center justify-between px-2 py-1 sm:group-data-[compact=true]/nav:my-2.5 sm:group-data-[compact=true]/nav:justify-center sm:group-data-[compact=true]/nav:p-0">
+        <h2 className="type-callout-emphasized text-secondary sm:group-data-[compact=true]/nav:sr-only">
+          My Albums
+        </h2>
+        <span
+          className="hidden sm:group-data-[compact=true]/nav:mx-auto sm:group-data-[compact=true]/nav:block sm:group-data-[compact=true]/nav:h-px sm:group-data-[compact=true]/nav:w-6 sm:group-data-[compact=true]/nav:bg-divider"
+          aria-hidden="true"
+        />
+        <button
+          type="button"
+          onClick={() => openCreateAlbum()}
+          aria-label="Create album"
+          title="Create album"
+          className="grid size-6 place-items-center rounded-[6px] text-secondary transition-colors hover:bg-primary/[0.08] hover:text-primary sm:group-data-[compact=true]/nav:hidden"
+        >
+          <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
+        </button>
+      </div>
+      <ul className={list}>
+        <li className="hidden sm:group-data-[compact=true]/nav:block">
+          <button
+            type="button"
+            className={item}
+            title="Create album"
+            aria-label="Create album"
+            onClick={() => openCreateAlbum()}
+          >
+            <span className={icon}>
+              <Plus size={18} strokeWidth={2} aria-hidden="true" />
+            </span>
+          </button>
+        </li>
+        {albums.length === 0 ? (
+          <li className="sm:group-data-[compact=true]/nav:hidden">
+            <button type="button" className={`${item} w-full text-start`} onClick={() => openCreateAlbum()}>
+              <span className={icon}>
+                <Disc3 size={17} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+              <span className={navLabel}>New Album</span>
+            </button>
+          </li>
+        ) : (
+          albums.map((album) => {
+            const cover = albumCoverOf(album);
+            return (
+              <li key={album.id} className="sm:group-data-[compact=true]/nav:hidden">
+                <PrefetchNavLink
+                  to={`/library/my-album/${encodeURIComponent(album.id)}`}
+                  className={item}
+                  onClick={onNavigate}
+                  title={compact ? album.title : undefined}
+                >
+                  <span className={icon}>
+                    {cover ? (
+                      <img src={cover} alt="" className="size-[18px] rounded-[4px] object-cover" />
+                    ) : (
+                      <Disc3 size={17} strokeWidth={1.8} aria-hidden="true" />
+                    )}
+                  </span>
+                  <span className={navLabel}>{album.title}</span>
+                </PrefetchNavLink>
+              </li>
+            );
+          })
+        )}
+      </ul>
+    </>
   );
 }
 
@@ -282,6 +364,7 @@ export function Sidebar() {
               </PrefetchNavLink>
             </li>
           </ul>
+          <MyAlbumsNav compact={sidebarCompact} onNavigate={close} />
           {signedIn && <LibraryNav compact={sidebarCompact} onNavigate={close} />}
           {spotifySignedIn && <SpotifyNav compact={sidebarCompact} onNavigate={close} />}
         </div>

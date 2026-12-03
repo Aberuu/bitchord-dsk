@@ -1085,6 +1085,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   playTracks(tracks, startIndex, source) {
     if (!tracks.length) return;
     const { queue, index, shuffle } = get();
+    lastCompletedTrack = null;
     consecutiveAutoplaySkips = 0;
     sessionSkippedArtists.clear();
     pivotAnchorTrack = null;
@@ -1105,6 +1106,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   playTrack(track, source) {
     const { queue, index } = get();
+    lastCompletedTrack = null;
     consecutiveAutoplaySkips = 0;
     sessionSkippedArtists.clear();
     pivotAnchorTrack = null;

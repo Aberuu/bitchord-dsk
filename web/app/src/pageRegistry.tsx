@@ -44,6 +44,7 @@ export const pages: PageRoute[] = [
     load: () => import('@/pages/RemoteLibraryPage').then((m) => ({ default: m.SmbLibraryPage })),
     skeleton: <PlainSkeleton />,
   },
+  { path: '/library/my-album/:id', load: () => import('@/pages/CustomAlbumPage'), skeleton: <AlbumSkeleton /> },
   { path: '/library/:section', load: () => import('@/pages/LibraryPage'), skeleton: <PlainSkeleton /> },
   { path: '/replay', load: () => import('@/pages/LibraryOverviewPage'), skeleton: <PlainSkeleton /> },
   { path: '/lyrics', load: () => import('@/pages/LyricsPage'), skeleton: <PlainSkeleton /> },

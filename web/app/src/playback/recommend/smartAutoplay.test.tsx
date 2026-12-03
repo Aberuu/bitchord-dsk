@@ -14,10 +14,10 @@ import { tasteStore } from './tasteStore';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeTrack(videoId: string, artistName = `Artist ${videoId}`): Track {
+function makeTrack(videoId: string, artistName = `Artist ${videoId}`, title = `Song ${videoId}`): Track {
   return {
     videoId,
-    title: `Song ${videoId}`,
+    title,
     artists: [{ name: artistName, id: null }],
     album: null,
     durationSec: 210,
@@ -156,6 +156,40 @@ describe('Spotify-style Smart AutoPlay', () => {
     expect(state.queue.some((e) => e.track.videoId === 'auto_stale')).toBe(false);
     expect(fetchRadioMock).toHaveBeenCalled();
     expect(fetchRadioMock.mock.calls[0]?.[0]).toBe('anchor');
+  });
+
+  it('resets old session context when starting a new genre manually so Tarot/Jefferson never enter Worship AutoPlay', async () => {
+    const { usePlayer } = await import('@/state/player');
+    const tarot = makeTrack('tarot_prev', '.Feast', 'Tarot');
+    const jefferson = makeTrack('jeff_prev', 'Jefferson', 'Jefferson');
+    for (let i = 0; i < 6; i++) {
+      tasteStore.recordManualIntent(tarot, 3);
+      tasteStore.recordManualIntent(jefferson, 3);
+      tasteStore.recordCompletion(tarot, 1, 200);
+    }
+
+    fetchRadioMock.mockImplementationOnce(async () => ({
+      seedIsVideo: false,
+      candidates: [
+        { track: makeTrack('w_next_1', 'Bethel Music', 'Raise A Hallelujah'), isVideo: false },
+        { track: makeTrack('w_next_2', 'Hillsong Worship', 'What A Beautiful Name'), isVideo: false },
+      ],
+    }));
+
+    const worship = makeTrack('worship_seed', 'Hillsong UNITED', 'Oceans');
+    usePlayer.setState({ autoplay: true, autoplayMode: 'familiar', repeat: 'off' });
+
+    act(() => {
+      usePlayer.getState().playTrack(worship, { title: 'Search', type: 'search' });
+      usePlayer.getState().refreshAutoplay();
+    });
+    await flushUi();
+
+    const upcoming = usePlayer.getState().queue.slice(1).map((e) => e.track.videoId);
+    expect(upcoming).toContain('w_next_1');
+    expect(upcoming).toContain('w_next_2');
+    expect(upcoming).not.toContain('tarot_prev');
+    expect(upcoming).not.toContain('jeff_prev');
   });
 
   it('renders personalization dropdown and Reset button in PlaybackSettingsPage, and Opsi A controls in UpNext', async () => {

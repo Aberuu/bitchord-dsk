@@ -21,6 +21,7 @@ export interface CandidatePool {
   items: CandidateOrigin[];
   seedIsVideo: boolean;
   similarArtists: Set<string>;
+  vibeArtists: Set<string>;
   resolvedSeedVideoId: string | null;
 }
 
@@ -114,23 +115,11 @@ async function resolvePlayableSeed(
 }
 
 function collectFamiliarRecall(
-  seed: Track,
-  sessionAnchor: Track | null,
-  similarArtists: ReadonlySet<string>,
+  vibeArtists: ReadonlySet<string>,
   profile: TasteProfile,
   nowMs: number,
 ): Candidate[] {
-  const seedArtists = new Set(extractArtistKeys(artistLine(seed)));
-  const anchorArtists = sessionAnchor ? new Set(extractArtistKeys(artistLine(sessionAnchor))) : new Set<string>();
-  const coocArtists = new Set<string>();
-
-  for (const a of [...seedArtists, ...anchorArtists]) {
-    const neighbors = profile.cooccurrence[a];
-    if (!neighbors) continue;
-    for (const [neighbor, weight] of Object.entries(neighbors)) {
-      if (weight >= 1) coocArtists.add(neighbor);
-    }
-  }
+  if (vibeArtists.size === 0) return [];
 
   const out: Candidate[] = [];
   for (const track of profile.favoriteCandidates) {
@@ -140,10 +129,7 @@ function collectFamiliarRecall(
     if (lastPlayed > 0 && nowMs - lastPlayed < FAMILIAR_RECALL_COOLDOWN_MS) continue;
 
     const artists = extractArtistKeys(artistLine(track));
-    const matchesVibe =
-      artists.some((a) => seedArtists.has(a) || anchorArtists.has(a) || similarArtists.has(a) || coocArtists.has(a)) ||
-      (artists.length > 0 && (profile.artistScores.get(artists[0]!) ?? 0) >= 0.45);
-    if (!matchesVibe) continue;
+    if (!artists.some((a) => vibeArtists.has(a))) continue;
 
     out.push({ track, isVideo: false });
     if (out.length >= 25) break;
@@ -153,7 +139,7 @@ function collectFamiliarRecall(
 
 /**
  * Retrieves multi-source AutoPlay candidates (primary radio, YouTube Related tab,
- * session-anchor radio, and user favorite recall) with bounded latency.
+ * on-vibe session-anchor radio, and on-vibe user favorite recall) with bounded latency.
  */
 export async function gatherCandidates(params: {
   seed: Track;
@@ -171,6 +157,7 @@ export async function gatherCandidates(params: {
       items: [],
       seedIsVideo: false,
       similarArtists: new Set<string>(),
+      vibeArtists: new Set<string>(),
       resolvedSeedVideoId: null,
     };
   }
@@ -194,7 +181,23 @@ export async function gatherCandidates(params: {
 
   const [primary, related, anchor] = await Promise.all([primaryPromise, relatedPromise, anchorPromise]);
 
-  const similarArtists = new Set<string>(related.similarArtists.map((name) => name.toLowerCase()));
+  const similarArtists = new Set<string>();
+  const vibeArtists = new Set<string>(extractArtistKeys(artistLine(seed)));
+
+  for (const rawArtist of related.similarArtists) {
+    const lower = rawArtist.toLowerCase();
+    similarArtists.add(lower);
+    vibeArtists.add(lower);
+    for (const key of extractArtistKeys(rawArtist)) {
+      vibeArtists.add(key);
+    }
+  }
+  for (const cand of [...primary.candidates, ...related.candidates]) {
+    for (const key of extractArtistKeys(artistLine(cand.track))) {
+      vibeArtists.add(key);
+    }
+  }
+
   const items: CandidateOrigin[] = [];
 
   const mergeCandidate = (
@@ -220,15 +223,28 @@ export async function gatherCandidates(params: {
 
   primary.candidates.forEach((cand, idx) => mergeCandidate(cand, 'primary_radio', idx));
   related.candidates.forEach((cand) => mergeCandidate(cand, 'related', null));
-  anchor?.candidates.forEach((cand, idx) => mergeCandidate(cand, 'session_anchor', idx));
 
-  const familiar = collectFamiliarRecall(seed, sessionAnchor, similarArtists, profile, nowMs);
+  // Only fold in session-anchor candidates that belong to the active track's vibe neighborhood.
+  if (anchor?.candidates.length) {
+    const anchorAligned = sessionAnchor
+      ? extractArtistKeys(artistLine(sessionAnchor)).some((a) => vibeArtists.has(a))
+      : false;
+    anchor.candidates.forEach((cand, idx) => {
+      const candAligned = extractArtistKeys(artistLine(cand.track)).some((a) => vibeArtists.has(a));
+      if (anchorAligned || candAligned) {
+        mergeCandidate(cand, 'session_anchor', idx);
+      }
+    });
+  }
+
+  const familiar = collectFamiliarRecall(vibeArtists, profile, nowMs);
   familiar.forEach((cand) => mergeCandidate(cand, 'familiar_recall', null));
 
   return {
     items,
     seedIsVideo: primary.seedIsVideo,
     similarArtists,
+    vibeArtists,
     resolvedSeedVideoId,
   };
 }

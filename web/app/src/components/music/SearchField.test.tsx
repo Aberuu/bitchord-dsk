@@ -161,6 +161,7 @@ describe('SearchField', () => {
     expect(Array.from(menu!.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim())).toEqual([
       'Play Next',
       'Add to Queue',
+      'Add to Album',
     ]);
   });
 });
