@@ -120,6 +120,9 @@ describe('Sidebar compact mini-rail toggle', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(toggle.getAttribute('aria-label')).toBe('Collapse sidebar');
     expect(nav.hasAttribute('data-compact')).toBe(false);
+    expect(nav.className).toContain('glass-sidebar');
+    expect(nav.className).toContain('border-(--sidebarGlassBorder)');
+    expect(nav.className).toContain('sm:rounded-[18px]');
 
     act(() => {
       toggle.click();

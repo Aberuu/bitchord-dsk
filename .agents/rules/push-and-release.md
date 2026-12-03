@@ -36,3 +36,4 @@ Whenever the user asks to `push` (or `push 1`, `push 2`, `push 3`, `push 4`) in 
 
 5. **Always Build & Publish GitHub Release:**
    - For **every** versioned push (**Minor**, **Medium**, and **Mayor**), run the production Windows build using the `bitchord-release-build` skill and publish a GitHub Release (`gh release create vX.Y.Z ...`) with the `.exe` and `.msi` installers attached.
+   - Write release notes in clear, user-friendly language (explaining what changed for the user rather than listing raw internal code filenames), following the template in `bitchord-release-build`.

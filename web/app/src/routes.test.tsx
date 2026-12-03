@@ -100,5 +100,18 @@ describe('Startup Home route & last played track restoration', () => {
 
     expect(router.state.location.pathname).toBe('/home');
     expect(localStorage.getItem('bitchord:last-route')).toBeNull();
+    expect(host.querySelector('[data-page-backdrop="true"]')?.className).toContain('inset-0');
+    expect(host.querySelector('[data-sidebar-ambient="true"]')).toBeNull();
+    expect(host.querySelector('nav#main-sidebar')?.className).toContain('glass-sidebar');
+
+    act(() => {
+      usePlayer.setState((s) => ({
+        nowPlaying: s.nowPlaying
+          ? { ...s.nowPlaying, artworkUrl: 'https://lh3.googleusercontent.com/cover=w60-h60-l90-rj' }
+          : null,
+      }));
+    });
+    const ambientImg = host.querySelector<HTMLImageElement>('[data-sidebar-ambient="true"] img');
+    expect(ambientImg?.getAttribute('src')).toBe('https://lh3.googleusercontent.com/cover=w120-h120-l90-rj');
   });
 });

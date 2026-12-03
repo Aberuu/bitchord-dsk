@@ -38,7 +38,15 @@ Follow these steps to build production Windows installers cleanly:
    - `target\release\bundle\msi\BitChord_<version>_x64_en-US.msi`
 
 6. **Publish GitHub Release:**
-   Write release notes to a UTF-8 Markdown file (never pass double-quoted inline `--notes` in PowerShell, which mangles backticks and backslashes), then create the release:
+   Write clear, user-friendly release notes (avoiding raw internal filenames) to a UTF-8 Markdown file (`release-notes.md`), then create the release:
+   ```markdown
+   ### What's Changed
+   - **<Feature/Fix Title>:** <Clear 1-sentence explanation of what changed for the user.>
+
+   ### Windows x64 Installers
+   - `BitChord_<version>_x64-setup.exe` — Standard Windows Installer (NSIS)
+   - `BitChord_<version>_x64_en-US.msi` — Enterprise / Windows Installer (MSI)
+   ```
    ```powershell
    gh release create v<version> "target\release\bundle\nsis\BitChord_<version>_x64-setup.exe" "target\release\bundle\msi\BitChord_<version>_x64_en-US.msi" --title "BitChord Desktop v<version>" --notes-file release-notes.md
    Remove-Item release-notes.md -ErrorAction SilentlyContinue

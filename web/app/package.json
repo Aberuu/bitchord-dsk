@@ -1,6 +1,6 @@
 {
   "name": "@bitchord/app",
-  "version": "1.61.3",
+  "version": "1.61.4",
   "private": true,
   "type": "module",
   "scripts": {

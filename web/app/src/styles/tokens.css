@@ -112,6 +112,13 @@
   --glassMenuHighlightAlpha: 0.35;
   --glassMaterialBackdropFilter: saturate(220%) blur(16px);
 
+  --sidebarGlassBackground: #f5f5f8a3;
+  --sidebarGlassBorder: #0000001a;
+  --sidebarGlassSheenAlpha: 0.54;
+  --sidebarGlassHighlightAlpha: 0.88;
+  --sidebarGlassBevelAlpha: 0.45;
+  --sidebarGlassBackdropFilter: saturate(200%) blur(36px);
+
   --systemStandardThinMaterialSover: #f6f6f67a;
   --systemStandardThickMaterialSover: #f6f6f6b8;
   --systemHeaderMaterialSover: #ffffffb3;
@@ -122,7 +129,7 @@
   --searchPillBackdropFilter: saturate(180%) blur(24px);
   --searchDropdownBackdropFilter: saturate(220%) blur(56px);
 
-  --navSidebarSelectedState: #3c3c431a;
+  --navSidebarSelectedState: #00000012;
   --tracklistHoverColor: #0000000f;
   --shelfBG: #0000000d;
   --opaqueShelfBG: #f2f2f2;
@@ -213,6 +220,12 @@
     --glassMenuTopSheenAlpha: 0.04;
     --glassMenuHighlightAlpha: 0.09;
 
+    --sidebarGlassBackground: #1a1a208c;
+    --sidebarGlassBorder: #ffffff22;
+    --sidebarGlassSheenAlpha: 0.09;
+    --sidebarGlassHighlightAlpha: 0.18;
+    --sidebarGlassBevelAlpha: 0.06;
+
     --systemStandardThinMaterialSover: #101012b8;
     --systemStandardThickMaterialSover: #141417e0;
     --systemHeaderMaterialSover: #0c0c0eb3;
@@ -221,7 +234,7 @@
     --searchGlassSheen: 0.06;
     --searchGlassHighlight: 0.11;
 
-    --navSidebarSelectedState: #ffffff14;
+    --navSidebarSelectedState: #ffffff18;
     --tracklistHoverColor: #ffffff0d;
     --shelfBG: #ffffff0a;
     --opaqueShelfBG: #0d0d0f;
@@ -287,6 +300,12 @@
   --glassMenuTopSheenAlpha: 0.04;
   --glassMenuHighlightAlpha: 0.09;
 
+  --sidebarGlassBackground: #1a1a208c;
+  --sidebarGlassBorder: #ffffff22;
+  --sidebarGlassSheenAlpha: 0.09;
+  --sidebarGlassHighlightAlpha: 0.18;
+  --sidebarGlassBevelAlpha: 0.06;
+
   --systemStandardThinMaterialSover: #101012b8;
   --systemStandardThickMaterialSover: #141417e0;
   --systemHeaderMaterialSover: #0c0c0eb3;
@@ -295,7 +314,7 @@
   --searchGlassSheen: 0.06;
   --searchGlassHighlight: 0.11;
 
-  --navSidebarSelectedState: #ffffff14;
+  --navSidebarSelectedState: #ffffff18;
   --tracklistHoverColor: #ffffff0d;
   --shelfBG: #ffffff0a;
   --opaqueShelfBG: #0d0d0f;
@@ -331,10 +350,22 @@
   --scrollablePageBG: color-mix(in srgb, var(--pageBG) 92%, transparent);
 }
 
+:root[data-vibrancy='mica'][data-theme='dark'],
+:root[data-vibrancy='acrylic'][data-theme='dark'] {
+  --scrollablePageBG: color-mix(in srgb, var(--pageBG) 94%, transparent);
+}
+
 @media (prefers-color-scheme: light) {
   :root[data-vibrancy='mica']:not([data-theme='dark']),
   :root[data-vibrancy='acrylic']:not([data-theme='dark']) {
     --scrollablePageBG: color-mix(in srgb, var(--pageBG) 92%, transparent);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-vibrancy='mica']:not([data-theme='light']),
+  :root[data-vibrancy='acrylic']:not([data-theme='light']) {
+    --scrollablePageBG: color-mix(in srgb, var(--pageBG) 94%, transparent);
   }
 }
 
@@ -348,6 +379,11 @@
   :root {
     --glassMaterialBackground: #f2f2f2;
     --glassMaterialBackdropFilter: none;
+    --sidebarGlassBackground: #f2f2f2;
+    --sidebarGlassBorder: #0000004d;
+    --sidebarGlassSheenAlpha: 0;
+    --sidebarGlassHighlightAlpha: 0;
+    --sidebarGlassBackdropFilter: none;
     --searchInputBackground: #f2f2f2;
     --searchDropdownBackground: #f2f2f2;
     --searchPillBackdropFilter: none;
@@ -361,6 +397,11 @@
 
   :root[data-theme='dark'] {
     --glassMaterialBackground: #0e0e0e;
+    --sidebarGlassBackground: #0e0e0e;
+    --sidebarGlassBorder: #ffffff4d;
+    --sidebarGlassSheenAlpha: 0;
+    --sidebarGlassHighlightAlpha: 0;
+    --sidebarGlassBackdropFilter: none;
     --searchInputBackground: #0e0e0e;
     --searchDropdownBackground: #0e0e0e;
     --searchPillBackdropFilter: none;
@@ -376,6 +417,11 @@
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     --glassMaterialBackground: #0e0e0e;
+    --sidebarGlassBackground: #0e0e0e;
+    --sidebarGlassBorder: #ffffff4d;
+    --sidebarGlassSheenAlpha: 0;
+    --sidebarGlassHighlightAlpha: 0;
+    --sidebarGlassBackdropFilter: none;
     --searchInputBackground: #0e0e0e;
     --searchDropdownBackground: #0e0e0e;
     --searchPillBackdropFilter: none;
@@ -385,6 +431,12 @@
     --scrollbarThumb: rgb(255 255 255 / 0.4);
     --scrollbarThumbHover: rgb(255 255 255 / 0.6);
     --scrollbarThumbActive: rgb(255 255 255 / 0.75);
+  }
+}
+
+@media (prefers-contrast: more) {
+  [data-sidebar-ambient='true'] {
+    display: none;
   }
 }
 

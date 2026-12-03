@@ -7,11 +7,13 @@ import { UpdateBannerAndGate } from '@/desktop/UpdateBannerAndGate';
 import { useDesktopIntegrations } from '@/desktop/useDesktopIntegrations';
 import { useExtension } from '@/extension/useExtension';
 import { isMobileBrowser } from '@/lib/platform';
+import { artworkAtPixels } from '@/lib/artwork';
 import { resumeSession } from '@/party/listenTogether';
 import { startPartySync } from '@/party/partySync';
 import { useDiscordPresence } from '@/playback/discordPresence';
 import { startHistoryReporting } from '@/playback/historyReporting';
 import { startLivePresence } from '@/playback/livePresence';
+import { usePlayer } from '@/state/player';
 import { useSources } from '@/state/sources';
 import { useUi } from '@/state/ui';
 import { AudioOutputModal } from './AudioOutputModal';
@@ -62,6 +64,8 @@ export function AppShell() {
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
   const fullScreen = useUi((s) => s.fullScreen);
   const sidebarCompact = useUi((s) => s.sidebarCompact);
+  const ambientArtworkUrl = usePlayer((s) => s.nowPlaying?.artworkUrl ?? null);
+  const sidebarAmbientSrc = ambientArtworkUrl ? artworkAtPixels(ambientArtworkUrl, 120) : null;
   const [fullScreenMounted, setFullScreenMounted] = useState(fullScreen);
   useEffect(() => {
     if (fullScreen) setFullScreenMounted(true);
@@ -104,12 +108,28 @@ export function AppShell() {
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         data-sidebar-compact={sidebarCompact || undefined}
       >
-        {/* Continuous backdrop spans y=0..100% behind TitleBar and main to avoid a subpixel DPI seam over transparent Mica. */}
+        {/* Continuous full-bleed backdrop avoids seams around the floating glass sidebar over Mica. */}
         <div
           aria-hidden="true"
           data-page-backdrop="true"
-          className="pointer-events-none absolute inset-y-0 right-0 left-(--web-navigation-width) -z-1 bg-(--scrollablePageBG) sm:transition-[left] sm:duration-(--duration-panel) sm:ease-panel max-sm:left-0"
+          className="pointer-events-none absolute inset-0 -z-2 bg-(--scrollablePageBG)"
         />
+        {sidebarAmbientSrc && (
+          <div
+            aria-hidden="true"
+            data-sidebar-ambient="true"
+            className="pointer-events-none absolute inset-y-0 left-0 -z-1 w-[calc(var(--web-navigation-width)+96px)] overflow-hidden opacity-32 [mask-image:linear-gradient(to_right,black_38%,transparent)] max-sm:hidden sm:transition-[width,opacity] sm:duration-(--duration-panel) sm:ease-panel"
+          >
+            <img
+              src={sidebarAmbientSrc}
+              alt=""
+              width={120}
+              height={120}
+              referrerPolicy="no-referrer"
+              className="size-full scale-125 object-cover blur-[52px] saturate-150"
+            />
+          </div>
+        )}
         {desktop && <div className="h-9 flex-none" aria-hidden="true" />}
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <MobileTopBar />
@@ -127,14 +147,14 @@ export function AppShell() {
         </div>
         <Sidebar />
         {!desktop && (
-          <div className="pointer-events-none absolute top-0 left-0 z-[calc(var(--z-web-chrome)+1)] hidden h-11 items-center sm:flex">
-            <div className="flex w-(--web-navigation-compact-width) items-center justify-center">
-              <SidebarToggleButton className="pointer-events-auto grid size-9 place-items-center rounded-nav text-secondary transition-colors hover:bg-quinary hover:text-primary" />
+          <div className="pointer-events-none absolute top-3 left-2.5 z-[calc(var(--z-web-chrome)+1)] hidden items-center gap-1 sm:flex">
+            <div className="flex w-[52px] items-center justify-center">
+              <SidebarToggleButton className="pointer-events-auto grid size-8 place-items-center rounded-nav text-secondary transition-colors hover:bg-primary/[0.08] hover:text-primary" />
             </div>
             <BackButton
               hideWhenDisabled
-              iconSize={18}
-              className="pointer-events-auto ml-1 grid size-9 place-items-center rounded-nav text-secondary transition-colors hover:bg-quinary hover:text-primary"
+              iconSize={17}
+              className="pointer-events-auto grid size-8 place-items-center rounded-nav text-secondary transition-colors enabled:hover:bg-primary/[0.08] enabled:hover:text-primary"
             />
           </div>
         )}

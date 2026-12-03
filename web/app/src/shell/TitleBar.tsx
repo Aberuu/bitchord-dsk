@@ -8,8 +8,10 @@ import { SidebarToggleButton } from './SidebarToggleButton';
 
 const captionBtn =
   'grid h-9 w-[46px] place-items-center text-secondary transition-colors duration-100 hover:bg-quinary hover:text-primary';
+const glassNavBtn =
+  'grid size-8 place-items-center rounded-nav text-secondary transition-colors duration-100 hover:bg-primary/[0.08] hover:text-primary';
 const backCaptionBtn =
-  'grid h-9 w-[42px] place-items-center text-secondary transition-colors duration-100 enabled:hover:bg-quinary enabled:hover:text-primary disabled:cursor-not-allowed disabled:opacity-35';
+  'grid size-8 place-items-center rounded-nav text-secondary transition-colors duration-100 enabled:hover:bg-primary/[0.08] enabled:hover:text-primary disabled:cursor-not-allowed disabled:opacity-35';
 
 export function TitleBar() {
   const [maximized, setMaximized] = useState(false);
@@ -45,12 +47,12 @@ export function TitleBar() {
   const win = getCurrentWindow();
   return (
     <header
-      className="absolute inset-x-0 top-0 z-[calc(var(--z-web-chrome)+2)] flex h-9 items-center bg-transparent select-none"
+      className="absolute inset-x-0 top-0 z-[calc(var(--z-web-chrome)+2)] flex h-9 items-start bg-transparent select-none"
       data-tauri-drag-region
     >
-      <div className="hidden h-full flex-none items-center sm:flex">
-        <div className="flex h-full w-(--web-navigation-compact-width) items-center justify-center">
-          <SidebarToggleButton className={captionBtn} />
+      <div className="hidden flex-none items-center gap-1 sm:mt-3 sm:ml-2.5 sm:flex">
+        <div className="flex w-[52px] items-center justify-center">
+          <SidebarToggleButton className={glassNavBtn} />
         </div>
         <BackButton className={backCaptionBtn} iconSize={17} />
       </div>
