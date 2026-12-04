@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routes } from '@/routes';
 import { hydratePlaybackSessionFromStorage, usePlayer } from '@/state/player';
+import { useUi } from '@/state/ui';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -18,6 +19,7 @@ describe('Startup Home route & last played track restoration', () => {
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
+    useUi.setState({ backgroundStyle: 'gradient' });
     usePlayer.setState({
       queue: [],
       index: -1,
@@ -32,6 +34,7 @@ describe('Startup Home route & last played track restoration', () => {
     act(() => root.unmount());
     host.remove();
     localStorage.clear();
+    useUi.setState({ backgroundStyle: 'gradient' });
     usePlayer.setState({
       queue: [],
       index: -1,
@@ -101,6 +104,8 @@ describe('Startup Home route & last played track restoration', () => {
     expect(router.state.location.pathname).toBe('/home');
     expect(localStorage.getItem('bitchord:last-route')).toBeNull();
     expect(host.querySelector('[data-page-backdrop="true"]')?.className).toContain('inset-0');
+    expect(host.querySelector('[data-background-style]')?.getAttribute('data-background-style')).toBe('gradient');
+    expect(host.querySelector('[data-background-gradient-fallback="true"]')?.className).toContain('inset-0');
     expect(host.querySelector('[data-sidebar-ambient="true"]')).toBeNull();
     expect(host.querySelector('nav#main-sidebar')?.className).toContain('glass-sidebar');
 
@@ -111,7 +116,26 @@ describe('Startup Home route & last played track restoration', () => {
           : null,
       }));
     });
-    const ambientImg = host.querySelector<HTMLImageElement>('[data-sidebar-ambient="true"] img');
+    const ambientWrap = host.querySelector<HTMLElement>('[data-sidebar-ambient="true"]');
+    const ambientImg = ambientWrap?.querySelector<HTMLImageElement>('img');
+    expect(ambientWrap?.className).toContain('inset-0');
+    expect(host.querySelector('[data-background-gradient-fallback="true"]')).toBeNull();
     expect(ambientImg?.getAttribute('src')).toBe('https://lh3.googleusercontent.com/cover=w120-h120-l90-rj');
+
+    act(() => {
+      useUi.getState().setBackgroundStyle('sidebar');
+    });
+    expect(host.querySelector('[data-background-style]')?.getAttribute('data-background-style')).toBe('sidebar');
+    expect(host.querySelector('[data-sidebar-ambient="true"]')?.className).toContain(
+      'w-[calc(var(--web-navigation-width)+96px)]',
+    );
+    expect(localStorage.getItem('bitchord:background-style')).toBe('sidebar');
+
+    act(() => {
+      usePlayer.setState((s) => ({
+        nowPlaying: s.nowPlaying ? { ...s.nowPlaying, artworkUrl: null } : null,
+      }));
+    });
+    expect(host.querySelector('[data-background-gradient-fallback="true"]')).toBeNull();
   });
 });

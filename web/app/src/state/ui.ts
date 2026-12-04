@@ -3,6 +3,7 @@ import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
 
 export type SidePanel = 'up-next' | 'lyrics' | null;
 export type ThemePreference = 'system' | 'light' | 'dark';
+export type BackgroundStyle = 'gradient' | 'sidebar';
 
 interface UiState {
   sidePanel: SidePanel;
@@ -41,6 +42,8 @@ interface UiState {
   dismissInstallBanner: () => void;
   theme: ThemePreference;
   setTheme: (theme: ThemePreference) => void;
+  backgroundStyle: BackgroundStyle;
+  setBackgroundStyle: (style: BackgroundStyle) => void;
   minimizeToTray: boolean;
   setMinimizeToTray: (enabled: boolean) => void;
   syncMinimizeToTrayFromDesktop: (enabled: boolean) => void;
@@ -48,12 +51,18 @@ interface UiState {
 
 const BANNER_KEY = 'bitchord:install-banner-dismissed';
 const THEME_KEY = 'bitchord:theme';
+const BACKGROUND_STYLE_KEY = 'bitchord:background-style';
 const TRAY_KEY = 'bitchord:minimize-to-tray';
 const SIDEBAR_COMPACT_KEY = 'bitchord:sidebar-compact';
 
 function readTheme(): ThemePreference {
   const saved = localStorage.getItem(THEME_KEY);
   return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
+}
+
+function readBackgroundStyle(): BackgroundStyle {
+  const saved = localStorage.getItem(BACKGROUND_STYLE_KEY);
+  return saved === 'sidebar' || saved === 'gradient' ? saved : 'gradient';
 }
 
 function readMinimizeToTray(): boolean {
@@ -116,6 +125,11 @@ export const useUi = create<UiState>()((set) => ({
   setTheme: (theme) => {
     localStorage.setItem(THEME_KEY, theme);
     set({ theme });
+  },
+  backgroundStyle: readBackgroundStyle(),
+  setBackgroundStyle: (backgroundStyle) => {
+    localStorage.setItem(BACKGROUND_STYLE_KEY, backgroundStyle);
+    set({ backgroundStyle });
   },
   minimizeToTray: readMinimizeToTray(),
   setMinimizeToTray: (enabled) => {

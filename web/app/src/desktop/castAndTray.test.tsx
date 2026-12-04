@@ -28,6 +28,7 @@ describe('System Tray default OFF preference and Cast to TV modal', () => {
     Object.assign(window, { __TAURI_INTERNALS__: {} });
 
     useUi.setState({
+      backgroundStyle: 'gradient',
       minimizeToTray: false,
       castModalOpen: false,
       audioOutputOpen: false,
@@ -53,7 +54,7 @@ describe('System Tray default OFF preference and Cast to TV modal', () => {
     delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     vi.restoreAllMocks();
     usePlayer.setState({ nowPlaying: null, queue: [], index: -1, status: 'idle' });
-    useUi.setState({ minimizeToTray: false, castModalOpen: false });
+    useUi.setState({ backgroundStyle: 'gradient', minimizeToTray: false, castModalOpen: false });
   });
 
   it('defaults minimizeToTray to false and syncs toggle between Settings and Appearance', () => {
@@ -275,5 +276,56 @@ describe('System Tray default OFF preference and Cast to TV modal', () => {
     });
 
     expect(useUi.getState().castModalOpen).toBe(false);
+  });
+
+  it('switches Background Style between Full Gradient (New) and Sidebar Only (Current) and persists it', () => {
+    act(() => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/settings/appearance']}>
+            <AppearanceSettingsPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    const bgBtn = [...host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].find((b) =>
+      b.closest('label')?.textContent?.includes('Background Style'),
+    )!;
+    expect(bgBtn).toBeTruthy();
+    expect(bgBtn.textContent).toContain('Full Gradient (New)');
+
+    act(() => {
+      bgBtn.click();
+    });
+
+    const sidebarItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')].find(
+      (el) => el.textContent?.includes('Sidebar Only (Current)'),
+    )!;
+    expect(sidebarItem).toBeTruthy();
+
+    act(() => {
+      sidebarItem.click();
+    });
+
+    expect(useUi.getState().backgroundStyle).toBe('sidebar');
+    expect(localStorage.getItem('bitchord:background-style')).toBe('sidebar');
+    expect(bgBtn.textContent).toContain('Sidebar Only (Current)');
+
+    act(() => {
+      bgBtn.click();
+    });
+
+    const gradientItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')].find(
+      (el) => el.textContent?.includes('Full Gradient (New)'),
+    )!;
+    expect(gradientItem).toBeTruthy();
+
+    act(() => {
+      gradientItem.click();
+    });
+
+    expect(useUi.getState().backgroundStyle).toBe('gradient');
+    expect(localStorage.getItem('bitchord:background-style')).toBe('gradient');
   });
 });

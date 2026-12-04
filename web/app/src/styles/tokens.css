@@ -119,6 +119,21 @@
   --sidebarGlassBevelAlpha: 0.45;
   --sidebarGlassBackdropFilter: saturate(200%) blur(36px);
 
+  --backgroundGradientArtworkOpacity: 0.22;
+  --backgroundGradientImgFilter: blur(88px) saturate(1.45) brightness(1.06);
+  --backgroundGradientScrim: radial-gradient(
+    ellipse 115% 95% at 14% 22%,
+    rgb(255 255 255 / 0.24) 0%,
+    rgb(255 255 255 / 0.58) 58%,
+    rgb(255 255 255 / 0.88) 100%
+  );
+  --backgroundGradientFallback: radial-gradient(
+    ellipse 95% 85% at 12% 20%,
+    rgb(164 152 138 / 0.16) 0%,
+    rgb(164 152 138 / 0.06) 52%,
+    transparent 88%
+  );
+
   --systemStandardThinMaterialSover: #f6f6f67a;
   --systemStandardThickMaterialSover: #f6f6f6b8;
   --systemHeaderMaterialSover: #ffffffb3;
@@ -226,6 +241,21 @@
     --sidebarGlassHighlightAlpha: 0.18;
     --sidebarGlassBevelAlpha: 0.06;
 
+    --backgroundGradientArtworkOpacity: 0.36;
+    --backgroundGradientImgFilter: blur(84px) saturate(1.55) brightness(0.68);
+    --backgroundGradientScrim: radial-gradient(
+      ellipse 120% 100% at 14% 20%,
+      rgb(0 0 0 / 0.12) 0%,
+      rgb(0 0 0 / 0.54) 58%,
+      rgb(0 0 0 / 0.88) 100%
+    );
+    --backgroundGradientFallback: radial-gradient(
+      ellipse 95% 85% at 12% 20%,
+      rgb(118 96 72 / 0.26) 0%,
+      rgb(68 58 46 / 0.12) 52%,
+      transparent 88%
+    );
+
     --systemStandardThinMaterialSover: #101012b8;
     --systemStandardThickMaterialSover: #141417e0;
     --systemHeaderMaterialSover: #0c0c0eb3;
@@ -305,6 +335,22 @@
   --sidebarGlassSheenAlpha: 0.09;
   --sidebarGlassHighlightAlpha: 0.18;
   --sidebarGlassBevelAlpha: 0.06;
+
+  --backgroundGradientArtworkOpacity: 0.36;
+  /* Cap artwork brightness so pure white covers preserve secondary text WCAG AA contrast. */
+  --backgroundGradientImgFilter: blur(84px) saturate(1.55) brightness(0.68);
+  --backgroundGradientScrim: radial-gradient(
+    ellipse 120% 100% at 14% 20%,
+    rgb(0 0 0 / 0.12) 0%,
+    rgb(0 0 0 / 0.54) 58%,
+    rgb(0 0 0 / 0.88) 100%
+  );
+  --backgroundGradientFallback: radial-gradient(
+    ellipse 95% 85% at 12% 20%,
+    rgb(118 96 72 / 0.26) 0%,
+    rgb(68 58 46 / 0.12) 52%,
+    transparent 88%
+  );
 
   --systemStandardThinMaterialSover: #101012b8;
   --systemStandardThickMaterialSover: #141417e0;
@@ -435,7 +481,8 @@
 }
 
 @media (prefers-contrast: more) {
-  [data-sidebar-ambient='true'] {
+  [data-sidebar-ambient='true'],
+  [data-background-gradient-fallback='true'] {
     display: none;
   }
 }

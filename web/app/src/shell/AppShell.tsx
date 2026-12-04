@@ -67,6 +67,7 @@ export function AppShell() {
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
   const fullScreen = useUi((s) => s.fullScreen);
   const sidebarCompact = useUi((s) => s.sidebarCompact);
+  const backgroundStyle = useUi((s) => s.backgroundStyle);
   const ambientArtworkUrl = usePlayer((s) => s.nowPlaying?.artworkUrl ?? null);
   const sidebarAmbientSrc = ambientArtworkUrl ? artworkAtPixels(ambientArtworkUrl, 120) : null;
   const [fullScreenMounted, setFullScreenMounted] = useState(fullScreen);
@@ -110,6 +111,7 @@ export function AppShell() {
       <div
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         data-sidebar-compact={sidebarCompact || undefined}
+        data-background-style={backgroundStyle}
       >
         {/* Continuous full-bleed backdrop avoids seams around the floating glass sidebar over Mica. */}
         <div
@@ -117,11 +119,15 @@ export function AppShell() {
           data-page-backdrop="true"
           className="pointer-events-none absolute inset-0 -z-2 bg-(--scrollablePageBG)"
         />
-        {sidebarAmbientSrc && (
+        {sidebarAmbientSrc ? (
           <div
             aria-hidden="true"
             data-sidebar-ambient="true"
-            className="pointer-events-none absolute inset-y-0 left-0 -z-1 w-[calc(var(--web-navigation-width)+96px)] overflow-hidden opacity-32 [mask-image:linear-gradient(to_right,black_38%,transparent)] max-sm:hidden sm:transition-[width,opacity] sm:duration-(--duration-panel) sm:ease-panel"
+            className={
+              backgroundStyle === 'gradient'
+                ? 'pointer-events-none absolute inset-0 -z-1 overflow-hidden transition-opacity duration-(--duration-panel) ease-panel'
+                : 'pointer-events-none absolute inset-y-0 left-0 -z-1 w-[calc(var(--web-navigation-width)+96px)] overflow-hidden opacity-32 [mask-image:linear-gradient(to_right,black_38%,transparent)] max-sm:hidden sm:transition-[width,opacity] sm:duration-(--duration-panel) sm:ease-panel'
+            }
           >
             <img
               src={sidebarAmbientSrc}
@@ -129,9 +135,36 @@ export function AppShell() {
               width={120}
               height={120}
               referrerPolicy="no-referrer"
-              className="size-full scale-125 object-cover blur-[52px] saturate-150"
+              style={
+                backgroundStyle === 'gradient'
+                  ? {
+                      opacity: 'var(--backgroundGradientArtworkOpacity)',
+                      filter: 'var(--backgroundGradientImgFilter)',
+                    }
+                  : undefined
+              }
+              className={
+                backgroundStyle === 'gradient'
+                  ? 'size-full scale-125 object-cover [mask-image:radial-gradient(ellipse_125%_105%_at_12%_20%,black_18%,rgb(0_0_0/0.72)_54%,rgb(0_0_0/0.18)_100%)]'
+                  : 'size-full scale-125 object-cover blur-[52px] saturate-150'
+              }
             />
+            {backgroundStyle === 'gradient' && (
+              <div
+                className="absolute inset-0"
+                style={{ backgroundImage: 'var(--backgroundGradientScrim)' }}
+              />
+            )}
           </div>
+        ) : (
+          backgroundStyle === 'gradient' && (
+            <div
+              aria-hidden="true"
+              data-background-gradient-fallback="true"
+              className="pointer-events-none absolute inset-0 -z-1"
+              style={{ backgroundImage: 'var(--backgroundGradientFallback)' }}
+            />
+          )
         )}
         {desktop && <div className="h-9 flex-none" aria-hidden="true" />}
         <div className="relative min-h-0 flex-1 overflow-hidden">

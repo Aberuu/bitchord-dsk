@@ -7,7 +7,7 @@ import { SubpageHeader } from '@/components/SubpageHeader';
 import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
 import { publishUpdateResult } from '@/desktop/UpdateBannerAndGate';
 import { usePlayer } from '@/state/player';
-import { useUi, type ThemePreference } from '@/state/ui';
+import { useUi, type BackgroundStyle, type ThemePreference } from '@/state/ui';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
 
@@ -16,6 +16,8 @@ export default function AppearanceSettingsPage() {
   const queryClient = useQueryClient();
   const theme = useUi((s) => s.theme);
   const setTheme = useUi((s) => s.setTheme);
+  const backgroundStyle = useUi((s) => s.backgroundStyle);
+  const setBackgroundStyle = useUi((s) => s.setBackgroundStyle);
   const minimizeToTray = useUi((s) => s.minimizeToTray);
   const setMinimizeToTray = useUi((s) => s.setMinimizeToTray);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
@@ -100,6 +102,23 @@ export default function AppearanceSettingsPage() {
                 { value: 'dark', label: 'Dark' },
               ]}
               onChange={setTheme}
+            />
+          </label>
+          <label className={settingsUi.controlRow}>
+            <span className={settingsUi.rowText}>
+              <span>Background Style</span>
+              <span className={settingsUi.rowDetail}>
+                Extend active track artwork gradient across the full window, or keep it behind the sidebar only.
+              </span>
+            </span>
+            <Select<BackgroundStyle>
+              label="Background Style"
+              value={backgroundStyle}
+              options={[
+                { value: 'gradient', label: 'Full Gradient (New)' },
+                { value: 'sidebar', label: 'Sidebar Only (Current)' },
+              ]}
+              onChange={setBackgroundStyle}
             />
           </label>
           <Toggle
