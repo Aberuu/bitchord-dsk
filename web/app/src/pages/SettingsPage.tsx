@@ -195,9 +195,9 @@ export default function SettingsPage() {
       {
         id: 'appearance',
         title: 'Appearance',
-        subtitle: 'Light / Dark theme, background gradient, Match Windows, tray behavior, Stats for Nerds, updates, About',
+        subtitle: 'Light / Dark theme, background gradient, window startup, Match Windows, tray behavior, Stats for Nerds, updates, About',
         keywords:
-          'theme dark light appearance background gradient ambient sidebar system tray minimize close exit nerd stats updates about credits developer github',
+          'theme dark light appearance background gradient ambient sidebar window size startup remember maximize fullscreen system tray minimize close exit nerd stats updates about credits developer github',
         to: '/settings/appearance',
       },
       {

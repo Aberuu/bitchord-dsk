@@ -68,6 +68,9 @@ export function useDesktopIntegrations(): void {
     void initDesktopBootstrap().then((info) => {
       if (info) {
         useUi.getState().syncMinimizeToTrayFromDesktop(info.minimizeToTray);
+        if (info.windowStartupMode) {
+          useUi.getState().syncWindowStartupModeFromDesktop(info.windowStartupMode);
+        }
       }
     });
     void desktopApi

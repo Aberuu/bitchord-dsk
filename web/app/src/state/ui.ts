@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
+import { desktopApi, isTauriDesktop, type WindowStartupMode } from '@/desktop/tauriBridge';
 
 export type SidePanel = 'up-next' | 'lyrics' | null;
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -47,12 +47,16 @@ interface UiState {
   minimizeToTray: boolean;
   setMinimizeToTray: (enabled: boolean) => void;
   syncMinimizeToTrayFromDesktop: (enabled: boolean) => void;
+  windowStartupMode: WindowStartupMode;
+  setWindowStartupMode: (mode: WindowStartupMode) => void;
+  syncWindowStartupModeFromDesktop: (mode: WindowStartupMode) => void;
 }
 
 const BANNER_KEY = 'bitchord:install-banner-dismissed';
 const THEME_KEY = 'bitchord:theme';
 const BACKGROUND_STYLE_KEY = 'bitchord:background-style';
 const TRAY_KEY = 'bitchord:minimize-to-tray';
+const WINDOW_STARTUP_KEY = 'bitchord:window-startup-mode';
 const SIDEBAR_COMPACT_KEY = 'bitchord:sidebar-compact';
 
 function readTheme(): ThemePreference {
@@ -68,6 +72,11 @@ function readBackgroundStyle(): BackgroundStyle {
 function readMinimizeToTray(): boolean {
   const saved = localStorage.getItem(TRAY_KEY);
   return saved === null ? false : saved === '1';
+}
+
+function readWindowStartupMode(): WindowStartupMode {
+  const saved = localStorage.getItem(WINDOW_STARTUP_KEY);
+  return saved === 'maximized' || saved === 'fullscreen' || saved === 'remember' ? saved : 'remember';
 }
 
 function readSidebarCompact(): boolean {
@@ -140,6 +149,16 @@ export const useUi = create<UiState>()((set) => ({
   syncMinimizeToTrayFromDesktop: (enabled) => {
     localStorage.setItem(TRAY_KEY, enabled ? '1' : '0');
     set({ minimizeToTray: enabled });
+  },
+  windowStartupMode: readWindowStartupMode(),
+  setWindowStartupMode: (mode) => {
+    localStorage.setItem(WINDOW_STARTUP_KEY, mode);
+    set({ windowStartupMode: mode });
+    if (isTauriDesktop()) void desktopApi.setWindowStartupMode(mode).catch(() => {});
+  },
+  syncWindowStartupModeFromDesktop: (mode) => {
+    localStorage.setItem(WINDOW_STARTUP_KEY, mode);
+    set({ windowStartupMode: mode });
   },
 }));
 

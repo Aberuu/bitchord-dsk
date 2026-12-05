@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { DeveloperWatermark } from '@/components/DeveloperWatermark';
 import { Select } from '@/components/Select';
 import { SubpageHeader } from '@/components/SubpageHeader';
-import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
+import { desktopApi, isTauriDesktop, type WindowStartupMode } from '@/desktop/tauriBridge';
 import { publishUpdateResult } from '@/desktop/UpdateBannerAndGate';
 import { usePlayer } from '@/state/player';
 import { useUi, type BackgroundStyle, type ThemePreference } from '@/state/ui';
@@ -20,6 +20,8 @@ export default function AppearanceSettingsPage() {
   const setBackgroundStyle = useUi((s) => s.setBackgroundStyle);
   const minimizeToTray = useUi((s) => s.minimizeToTray);
   const setMinimizeToTray = useUi((s) => s.setMinimizeToTray);
+  const windowStartupMode = useUi((s) => s.windowStartupMode);
+  const setWindowStartupMode = useUi((s) => s.setWindowStartupMode);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
   const setShowNerdStats = usePlayer((s) => s.setShowNerdStats);
 
@@ -133,6 +135,24 @@ export default function AppearanceSettingsPage() {
           <>
             <h2 className={settingsUi.sectionHeader}>Desktop Window &amp; Updates</h2>
             <section className={settingsUi.group}>
+              <label className={settingsUi.controlRow}>
+                <span className={settingsUi.rowText}>
+                  <span>Window Startup</span>
+                  <span className={settingsUi.rowDetail}>
+                    Restore the previous window size, position, and maximize state on launch, or always open full screen.
+                  </span>
+                </span>
+                <Select<WindowStartupMode>
+                  label="Window Startup"
+                  value={windowStartupMode}
+                  options={[
+                    { value: 'remember', label: 'Remember Last Window' },
+                    { value: 'maximized', label: 'Always Start Maximized' },
+                    { value: 'fullscreen', label: 'Always Start Fullscreen' },
+                  ]}
+                  onChange={setWindowStartupMode}
+                />
+              </label>
               <Toggle
                 label="Minimize to System Tray on Close"
                 detail="Keep music playing in the background instead of exiting when closing the window."

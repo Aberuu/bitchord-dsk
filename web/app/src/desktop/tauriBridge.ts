@@ -11,11 +11,14 @@ import {
   type ResultOf,
 } from '@bitchord/shared/bridge';
 
+export type WindowStartupMode = 'remember' | 'maximized' | 'fullscreen';
+
 export interface DesktopBootstrap {
   proxyBaseUrl: string;
   audioTapUrl: string;
   vibrancyMode: string;
   minimizeToTray: boolean;
+  windowStartupMode?: WindowStartupMode;
   version: string;
   platform: 'windows' | 'macos' | 'linux' | 'android' | 'ios';
   isMobile: boolean;
@@ -614,6 +617,8 @@ export const desktopApi = {
   onSessionMetaChanged: (listener: () => void) =>
     listen<Record<string, unknown>>('auth://session-meta-changed', () => listener()),
   setMinimizeToTray: (enabled: boolean) => invoke<boolean>('set_minimize_to_tray', { enabled }),
+  setWindowStartupMode: (mode: WindowStartupMode) =>
+    invoke<WindowStartupMode>('set_window_startup_mode', { mode }),
   checkForUpdates: () => invoke<UpdateCheckResult>('check_for_updates'),
   watermarkStatus: () => invoke<WatermarkStatus>('get_watermark_status'),
 

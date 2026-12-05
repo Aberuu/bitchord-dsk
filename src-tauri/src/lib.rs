@@ -2,6 +2,7 @@ mod auth_windows;
 mod commands;
 mod tray;
 pub mod updater;
+mod window_state;
 
 use core_auth::{DesktopPrefs, SecretVault, SpotifyService, YouTubeAuthService};
 use core_downloads::LibraryStore;
@@ -16,6 +17,7 @@ use core_youtube::LoopbackProxy;
 use parking_lot::Mutex;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tracing_subscriber::EnvFilter;
@@ -40,12 +42,17 @@ pub struct AppState {
     pub vibrancy_mode: Mutex<String>,
     pub prefs: Mutex<DesktopPrefs>,
     pub prefs_path: PathBuf,
+    pub window_state_ready: Arc<AtomicBool>,
+    pub window_save_seq: Arc<AtomicU64>,
     pub http: reqwest::Client,
 }
 
 pub async fn shutdown_and_exit(app: &AppHandle) {
     let _ = app.remove_tray_by_id(tray::TRAY_ID);
     if let Some(state) = app.try_state::<AppState>() {
+        if let Some(webview) = app.get_webview_window("main") {
+            window_state::capture_and_flush_now(&webview, &state);
+        }
         let _ = tokio::time::timeout(
             std::time::Duration::from_millis(1200),
             state.cast.disconnect(),
@@ -177,6 +184,7 @@ pub fn run() {
 
             let (desktop_prefs, prefs_path) = DesktopPrefs::load_default();
             let initial_tray = desktop_prefs.minimize_to_tray;
+            let startup_prefs = desktop_prefs.clone();
 
             let tap_server = tauri::async_runtime::block_on(AudioTapServer::start(playback.tap_buffer()))
                 .expect("start loopback audio tap server");
@@ -209,6 +217,8 @@ pub fn run() {
                 }
             }
 
+            let window_state_ready = Arc::new(AtomicBool::new(false));
+            let window_save_seq = Arc::new(AtomicU64::new(0));
             let state = AppState {
                 vault: Arc::clone(&vault),
                 yt_auth: Arc::clone(&yt_auth),
@@ -229,9 +239,16 @@ pub fn run() {
                 vibrancy_mode: Mutex::new(vibrancy),
                 prefs: Mutex::new(desktop_prefs),
                 prefs_path,
+                window_state_ready: Arc::clone(&window_state_ready),
+                window_save_seq,
                 http: http.clone(),
             };
             app.manage(state);
+
+            if let Some(window) = app.get_webview_window("main") {
+                window_state::restore_main_window(&window, &startup_prefs);
+            }
+            window_state_ready.store(true, Ordering::Release);
 
             if let Err(err) = tray::sync_tray(app.handle(), initial_tray) {
                 tracing::warn!("System tray setup failed: {err}");
@@ -240,25 +257,39 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    let state = window.state::<AppState>();
-                    if state.prefs.lock().minimize_to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    } else {
-                        api.prevent_close();
-                        let _ = window.hide();
-                        let handle = window.app_handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            shutdown_and_exit(&handle).await;
-                        });
+                let app_handle = window.app_handle();
+                match event {
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        if let Some(webview) = app_handle.get_webview_window("main") {
+                            let state = app_handle.state::<AppState>();
+                            window_state::schedule_debounced_save(&webview, &state);
+                        }
                     }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let state = window.state::<AppState>();
+                        if let Some(webview) = app_handle.get_webview_window("main") {
+                            window_state::capture_and_flush_now(&webview, &state);
+                        }
+                        if state.prefs.lock().minimize_to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        } else {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            let handle = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                shutdown_and_exit(&handle).await;
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_desktop_bootstrap,
             commands::set_minimize_to_tray,
+            commands::set_window_startup_mode,
             commands::bridge_call,
             commands::open_yt_sign_in,
             commands::sign_out_yt,

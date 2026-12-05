@@ -19,11 +19,37 @@ pub struct PairedDesktopConfig {
     pub capabilities: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowStartupMode {
+    #[default]
+    Remember,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowStatePrefs {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPrefs {
     #[serde(default)]
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub window_startup_mode: WindowStartupMode,
+    #[serde(default)]
+    pub window_state: Option<WindowStatePrefs>,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
@@ -46,6 +72,8 @@ impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
             minimize_to_tray: false,
+            window_startup_mode: WindowStartupMode::Remember,
+            window_state: None,
             auto_check_updates: true,
             auto_download_updates: true,
             update_feed_url: None,
@@ -110,6 +138,8 @@ mod tests {
         let _ = fs::remove_dir_all(path.parent().unwrap());
         let loaded = DesktopPrefs::load_from(&path);
         assert!(!loaded.minimize_to_tray);
+        assert_eq!(loaded.window_startup_mode, WindowStartupMode::Remember);
+        assert!(loaded.window_state.is_none());
         assert!(loaded.auto_check_updates);
         assert!(loaded.auto_download_updates);
         assert!(loaded.update_feed_url.is_none());
@@ -124,6 +154,8 @@ mod tests {
         fs::write(&path, r#"{"minimizeToTray":true}"#).expect("write legacy");
         let loaded = DesktopPrefs::load_from(&path);
         assert!(loaded.minimize_to_tray);
+        assert_eq!(loaded.window_startup_mode, WindowStartupMode::Remember);
+        assert!(loaded.window_state.is_none());
         assert!(loaded.auto_check_updates);
         assert!(loaded.auto_download_updates);
         assert!(loaded.update_feed_url.is_none());
@@ -137,6 +169,15 @@ mod tests {
 
         DesktopPrefs {
             minimize_to_tray: true,
+            window_startup_mode: WindowStartupMode::Fullscreen,
+            window_state: Some(WindowStatePrefs {
+                x: 120,
+                y: 80,
+                width: 1440,
+                height: 900,
+                maximized: true,
+                fullscreen: false,
+            }),
             auto_check_updates: false,
             auto_download_updates: false,
             update_feed_url: Some("http://127.0.0.1:8787/releases.json".into()),
@@ -157,6 +198,18 @@ mod tests {
         .expect("save custom");
         let loaded = DesktopPrefs::load_from(&path);
         assert!(loaded.minimize_to_tray);
+        assert_eq!(loaded.window_startup_mode, WindowStartupMode::Fullscreen);
+        assert_eq!(
+            loaded.window_state,
+            Some(WindowStatePrefs {
+                x: 120,
+                y: 80,
+                width: 1440,
+                height: 900,
+                maximized: true,
+                fullscreen: false,
+            })
+        );
         assert!(!loaded.auto_check_updates);
         assert!(!loaded.auto_download_updates);
         assert_eq!(

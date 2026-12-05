@@ -30,6 +30,7 @@ describe('System Tray default OFF preference and Cast to TV modal', () => {
     useUi.setState({
       backgroundStyle: 'gradient',
       minimizeToTray: false,
+      windowStartupMode: 'remember',
       castModalOpen: false,
       audioOutputOpen: false,
     });
@@ -54,7 +55,7 @@ describe('System Tray default OFF preference and Cast to TV modal', () => {
     delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     vi.restoreAllMocks();
     usePlayer.setState({ nowPlaying: null, queue: [], index: -1, status: 'idle' });
-    useUi.setState({ backgroundStyle: 'gradient', minimizeToTray: false, castModalOpen: false });
+    useUi.setState({ backgroundStyle: 'gradient', minimizeToTray: false, windowStartupMode: 'remember', castModalOpen: false });
   });
 
   it('defaults minimizeToTray to false and syncs toggle between Settings and Appearance', () => {
@@ -327,5 +328,42 @@ describe('System Tray default OFF preference and Cast to TV modal', () => {
 
     expect(useUi.getState().backgroundStyle).toBe('gradient');
     expect(localStorage.getItem('bitchord:background-style')).toBe('gradient');
+  });
+
+  it('updates Window Startup mode in AppearanceSettingsPage and persists to desktopApi & localStorage', () => {
+    const spy = vi.spyOn(desktopApi, 'setWindowStartupMode').mockResolvedValue('maximized');
+
+    act(() => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/settings/appearance']}>
+            <AppearanceSettingsPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    const startupBtn = [...host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].find((b) =>
+      b.closest('label')?.textContent?.includes('Window Startup'),
+    )!;
+    expect(startupBtn).toBeTruthy();
+    expect(startupBtn.textContent).toContain('Remember Last Window');
+
+    act(() => {
+      startupBtn.click();
+    });
+
+    const maxItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')].find(
+      (el) => el.textContent?.includes('Always Start Maximized'),
+    )!;
+    expect(maxItem).toBeTruthy();
+
+    act(() => {
+      maxItem.click();
+    });
+
+    expect(useUi.getState().windowStartupMode).toBe('maximized');
+    expect(localStorage.getItem('bitchord:window-startup-mode')).toBe('maximized');
+    expect(spy).toHaveBeenCalledWith('maximized');
   });
 });

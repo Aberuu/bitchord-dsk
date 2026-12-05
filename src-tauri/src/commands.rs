@@ -3,8 +3,8 @@ use crate::updater::{self, UpdateCheckResult, UpdaterPrefsPayload};
 use crate::{shutdown_and_exit, tray, AppState};
 use base64::Engine;
 use core_auth::{
-    app_data_dir, current_epoch_ms, DesktopSessionPersistence, StoredAddonConfig, YtAuthState,
-    YtFetchParams,
+    app_data_dir, current_epoch_ms, DesktopSessionPersistence, StoredAddonConfig,
+    WindowStartupMode, YtAuthState, YtFetchParams,
 };
 use core_downloads::{DownloadRequest, DownloadedTrack, LocalTrack};
 use core_integrations::{
@@ -80,6 +80,7 @@ pub struct DesktopBootstrap {
     pub audio_tap_url: String,
     pub vibrancy_mode: String,
     pub minimize_to_tray: bool,
+    pub window_startup_mode: WindowStartupMode,
     pub version: String,
     pub platform: String,
     pub is_mobile: bool,
@@ -101,11 +102,13 @@ fn current_platform_name() -> &'static str {
 
 #[tauri::command]
 pub fn get_desktop_bootstrap(state: State<'_, AppState>) -> DesktopBootstrap {
+    let prefs = state.prefs.lock();
     DesktopBootstrap {
         proxy_base_url: state.proxy.base_url().to_string(),
         audio_tap_url: state.audio_tap_url.clone(),
         vibrancy_mode: state.vibrancy_mode.lock().clone(),
-        minimize_to_tray: state.prefs.lock().minimize_to_tray,
+        minimize_to_tray: prefs.minimize_to_tray,
+        window_startup_mode: prefs.window_startup_mode,
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: current_platform_name().to_string(),
         is_mobile: cfg!(any(target_os = "android", target_os = "ios")),
@@ -128,6 +131,22 @@ pub fn set_minimize_to_tray(
         .map_err(|e| format!("Failed to persist tray preference: {e}"))?;
     tray::sync_tray(&app, enabled).map_err(|e| format!("Failed to sync system tray: {e}"))?;
     Ok(enabled)
+}
+
+#[tauri::command]
+pub fn set_window_startup_mode(
+    mode: WindowStartupMode,
+    state: State<'_, AppState>,
+) -> Result<WindowStartupMode, String> {
+    let snapshot = {
+        let mut prefs = state.prefs.lock();
+        prefs.window_startup_mode = mode;
+        prefs.clone()
+    };
+    snapshot
+        .save_to(&state.prefs_path)
+        .map_err(|e| format!("Failed to persist window startup mode: {e}"))?;
+    Ok(mode)
 }
 
 #[tauri::command]
