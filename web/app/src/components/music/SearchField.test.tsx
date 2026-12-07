@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Suggestions } from '@/data/music/types';
+import SearchPage from '@/pages/SearchPage';
 import { SearchField } from './SearchField';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -163,5 +165,29 @@ describe('SearchField', () => {
       'Add to Queue',
       'Add to Album',
     ]);
+  });
+
+  it('floats the SearchPage search pill over the open backdrop without a dark header bar', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    act(() => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/search']}>
+            <SearchPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    const bar = host.querySelector<HTMLElement>('[data-search-sticky-bar="true"]');
+    expect(bar).toBeTruthy();
+    expect(bar?.className).toContain('sticky');
+    expect(bar?.className).toContain('pointer-events-none');
+    expect(bar?.className).toContain('[&>*]:pointer-events-auto');
+    expect(bar?.className).not.toContain('bg-header-material');
+    expect(bar?.className).not.toContain('backdrop-filter');
+
+    const input = host.querySelector<HTMLInputElement>('input[data-music-search="true"]');
+    expect(input?.className).toContain('glass-search-pill');
   });
 });

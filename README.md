@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.65.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.65.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.65.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.65.1%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,8 +17,8 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.65.0`
-> **BitChord Desktop v1.65.0 is now available for Windows!**
+> ### 🎉 Release `v1.65.1`
+> **BitChord Desktop v1.65.1 is now available for Windows!**
 > Full native Rust/Tauri 2 playback pipeline (CPAL/WASAPI/ASIO & DSD DoP), Bit-Perfect bypass, 10-band Web Audio EQ, synced lyrics, listening stats & Replay, CastV2/DLNA, external sources (`core-sources`), mobile sync, auto-updater, and deep Windows integration.
 
 ---
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.65.0`)
+## 🚦 Release & Feature Status (`v1.65.1`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -260,7 +260,10 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.65.0` (Current Release — `A` Bump)
+### `v1.65.1` (Current Release — Minor / `Z` Bump)
+- **Floating Search Bar Polish:** Updated `SearchPage` so the sticky frosted search pill floats directly over the page backdrop without a dark opaque/blurred bar container behind it (+ `SearchField` test).
+
+### `v1.65.0` (`A` Bump)
 - **Window Startup & State Persistence:** Added **Window Startup** preference (`Remember Last Window`, `Always Start Maximized`, `Always Start Fullscreen`) in `AppearanceSettingsPage` & `DesktopPrefs`, with multi-monitor safe bounds restoration (`core-auth/window_state.rs`, `src-tauri/window_state.rs`), debounced window geometry saving, and flush-on-exit handling (+ tests).
 
 ### `v1.64.0` (`push 3` / `A` Bump)
