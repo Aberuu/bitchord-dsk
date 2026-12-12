@@ -142,6 +142,7 @@ describe('player track switch isolation & background lossless upgrade', () => {
 
     usePlayer.setState({
       directSourceStream: false,
+      autoplay: false,
       streamingQuality: 'lossless',
       queue: [],
       index: -1,
@@ -476,5 +477,111 @@ describe('player track switch isolation & background lossless upgrade', () => {
     expect(nativeResumeSpy).not.toHaveBeenCalled();
     expect(usePlayer.getState().status).toBe('paused');
     usePlayer.setState({ nativeActive: false, nativePlayhead: null });
+  });
+
+  it('falls back to built-in backup SoundCloud client when YouTube refuses all clients', async () => {
+    useSources.setState({
+      loaded: true,
+      addons: [],
+      jiosaavnEnabled: false,
+      backupFallbackEnabled: true,
+      trackLengthToleranceSec: 5,
+    });
+
+    const song = makeTrack('yt-fail-1', 'Tarot', '.Feast', 289);
+    engineLoadMock.mockRejectedValue(new Error('No YouTube client would play this track'));
+
+    const searchSpy = vi.spyOn(desktopApi, 'sourcesSearchSource').mockResolvedValue([
+      {
+        id: 'sc-200',
+        sourceId: 'soundcloud',
+        sourceName: 'SoundCloud',
+        title: 'Tarot',
+        artist: '.Feast',
+        album: null,
+        durationSec: 289,
+        explicit: false,
+        artworkUrl: null,
+        streamUrl: null,
+        resolverUrl: 'https://api-v2.soundcloud.com/media/soundcloud:tracks:200/stream/progressive',
+        headers: {},
+        mimeType: 'audio/mpeg',
+        format: 'mp3',
+        codec: 'MP3',
+        bitrateKbps: 128,
+        sampleRateHz: null,
+        bitDepth: null,
+        lossless: false,
+      },
+    ]);
+    const resolveSpy = vi.spyOn(desktopApi, 'sourcesResolveCandidate').mockResolvedValue({
+      proxyKey: 'src-sc-200',
+      proxyUrl: 'http://127.0.0.1:4321/proxy?key=src-sc-200',
+      stream: {
+        sourceId: 'soundcloud',
+        sourceName: 'SoundCloud',
+        trackId: 'sc-200',
+        url: 'https://cf-media.sndcdn.com/tarot.mp3',
+        headers: {},
+        mimeType: 'audio/mpeg',
+        format: 'mp3',
+        codec: 'MP3',
+        bitrateKbps: 128,
+        sampleRateHz: null,
+        bitDepth: null,
+        lossless: false,
+      },
+    });
+
+    usePlayer.getState().playTrack(song, { title: 'Search', type: 'search' });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(searchSpy).toHaveBeenCalledWith('soundcloud', expect.stringMatching(/tarot/i), 'Tarot', '.Feast');
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().status).toBe('playing');
+    expect(usePlayer.getState().nowPlaying?.streamInfo).toContain('via SoundCloud');
+  });
+
+  it('reloads stream in togglePlay when paused audio has a MediaError instead of staying stuck', async () => {
+    const song = makeTrack('t-err-resume', 'Damaged Stream', 'Artist');
+    let loads = 0;
+    engineLoadMock.mockImplementation(async (audio: HTMLAudioElement, videoId: string) => {
+      loads += 1;
+      Object.defineProperty(audio, 'duration', { value: 180, configurable: true });
+      Object.defineProperty(audio, 'error', { value: null, configurable: true });
+      await audio.play();
+      return {
+        videoId,
+        title: 'Damaged Stream',
+        author: 'Artist',
+        durationSec: 180,
+        thumbnails: [],
+        client: 'ANDROID_VR',
+        format: '140 mp4a 128kbps direct',
+        stream: {
+          codec: 'AAC',
+          itag: '140',
+          bitrateKbps: 128,
+          sampleRateHz: 44100,
+          channels: 2,
+          mode: 'direct',
+        },
+        loudnessDb: null,
+      };
+    });
+
+    usePlayer.getState().playTrack(song, { title: 'Album', type: 'album' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(loads).toBe(1);
+
+    const audio = getAudio()!;
+    Object.defineProperty(audio, 'paused', { value: true, configurable: true });
+    Object.defineProperty(audio, 'error', { value: { code: 3, message: 'MEDIA_ERR_DECODE' }, configurable: true });
+
+    usePlayer.getState().togglePlay();
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(loads).toBe(2);
+    expect(usePlayer.getState().status).toBe('playing');
   });
 });

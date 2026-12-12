@@ -1,3 +1,4 @@
+import type { LoaderCallbacks, LoaderConfiguration, LoaderContext } from 'hls.js';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
@@ -5,6 +6,7 @@ import { isBitPerfectBypassActive, isExclusiveOutputMode } from '@/desktop/bitPe
 import {
   desktopApi,
   isTauriDesktop,
+  proxyUrl,
   type AudioDeviceInfo,
   type AudioSettings,
   type BitPerfectStatus,
@@ -12,8 +14,15 @@ import {
   type RemoteTrackItem,
 } from '@/desktop/tauriBridge';
 import {
+  candidateToTrack,
+  getBackupCandidateByVideoId,
+  parseBackupTrackVideoId,
+} from '@/data/music/backupCatalog';
+import {
   extensionForResolvedStream,
   listEligibleSourceIds,
+  resolveBackupPlaybackSource,
+  resolveCandidatePlaybackSource,
   resolveReplacementSource,
   type ReplacementResolveOptions,
   type ResolvedPlaybackSource,
@@ -419,6 +428,7 @@ interface Deck {
   gain: number;
   loadedTrackId: string | null;
   directUrlActive: boolean;
+  hls?: import('hls.js').default | null;
 }
 
 let decks: Deck[] | null = null;
@@ -426,6 +436,8 @@ let decksPromise: Promise<Deck[]> | null = null;
 let active = 0;
 let pendingStartSec = 0;
 let activeUpgradeCancel: (() => void) | null = null;
+const fatalBackupAttempted = new Set<string>();
+const elementRecoveryAttempted = new Set<string>();
 
 function cancelQualityUpgrade() {
   if (!activeUpgradeCancel) return;
@@ -437,12 +449,94 @@ function cancelQualityUpgrade() {
 function silenceDeck(deck: Deck) {
   deck.loadedTrackId = null;
   deck.audio.pause();
+  if (deck.hls) {
+    deck.hls.destroy();
+    deck.hls = null;
+  }
   void deck.engine.stop().catch(() => {});
   if (deck.directUrlActive) {
     deck.audio.removeAttribute('src');
     deck.audio.load();
     deck.directUrlActive = false;
   }
+}
+
+function isHlsStream(url: string, mimeType?: string | null, format?: string | null): boolean {
+  const mime = mimeType?.toLowerCase() ?? '';
+  const fmt = format?.trim().toLowerCase() ?? '';
+  return mime.includes('mpegurl') || fmt === 'hls' || /\.m3u8(\?|$)/i.test(url);
+}
+
+async function attachAudioSource(
+  deck: Deck,
+  url: string,
+  opts?: { mimeType?: string | null; format?: string | null; originalUrl?: string | null },
+): Promise<void> {
+  if (deck.hls) {
+    deck.hls.destroy();
+    deck.hls = null;
+  }
+  const rawForCheck = opts?.originalUrl || url;
+  if (!isHlsStream(rawForCheck, opts?.mimeType, opts?.format)) {
+    deck.audio.src = url;
+    return;
+  }
+
+  const { default: Hls } = await import('hls.js');
+  if (!Hls.isSupported()) {
+    deck.audio.src = url;
+    return;
+  }
+
+  const BaseLoader = Hls.DefaultConfig.loader;
+  class ProxiedHlsLoader extends BaseLoader {
+    override load(
+      context: LoaderContext,
+      config: LoaderConfiguration,
+      callbacks: LoaderCallbacks<LoaderContext>,
+    ) {
+      context.url = proxyUrl(context.url);
+      super.load(context, config, callbacks);
+    }
+  }
+
+  const hls = new Hls({
+    enableWorker: false,
+    loader: ProxiedHlsLoader as unknown as typeof Hls.DefaultConfig.loader,
+  });
+  deck.hls = hls;
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (err) {
+        hls.destroy();
+        if (deck.hls === hls) deck.hls = null;
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+    hls.once(Hls.Events.MANIFEST_PARSED, () => finish());
+    hls.on(Hls.Events.ERROR, (_ev, data) => {
+      if (!data.fatal) return;
+      if (!settled) {
+        finish(new Error(`HLS load failed (${data.details})`));
+        return;
+      }
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        hls.startLoad();
+      } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        hls.recoverMediaError();
+      } else {
+        deck.audio.dispatchEvent(new Event('error'));
+      }
+    });
+    hls.attachMedia(deck.audio);
+    hls.loadSource(url);
+  });
 }
 
 /** The audio element in front, if playback has started at least once. */
@@ -716,15 +810,35 @@ function getDecks(): Promise<Deck[]> {
       // is fetched with CORS (prompt §6, the Web Audio caveat).
       audio.crossOrigin = 'anonymous';
       const engine = new YouTubeEngine(audio);
+      engine.shouldResumeOnRecover = () => {
+        const st = usePlayer.getState().status;
+        return st === 'playing' || st === 'buffering' || st === 'loading';
+      };
       const deck: Deck = {
         engine,
         audio,
         gain: 1,
         loadedTrackId: null,
         directUrlActive: false,
+        hls: null,
       };
       engine.onFatal = (videoId, message) => {
         if (decks?.[active] !== deck || deck.loadedTrackId !== videoId) return;
+        const { index } = usePlayer.getState();
+        const canBackup =
+          isTauriDesktop() &&
+          useSources.getState().backupFallbackEnabled &&
+          !videoId.startsWith('backup:') &&
+          !fatalBackupAttempted.has(videoId) &&
+          index >= 0;
+        if (canBackup) {
+          if (fatalBackupAttempted.size > 64) fatalBackupAttempted.clear();
+          fatalBackupAttempted.add(videoId);
+          const resumeSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+          trackLog.w(`YouTube stream failed mid-track (${message}); switching to backup source`, videoId);
+          void startAt(index, { startSec: resumeSec, autoplay: true, backupOnly: true });
+          return;
+        }
         trackLog.e(`stopped: ${message}`, videoId);
         usePlayer.setState({ status: 'error', error: message });
       };
@@ -829,6 +943,12 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
       (snap) => usePlayer.setState({ automixState: snap }),
     );
     graph = built;
+    built.ctx.addEventListener('statechange', () => {
+      const st = usePlayer.getState().status;
+      if (built.ctx.state === 'suspended' && (st === 'playing' || st === 'buffering')) {
+        void built.ctx.resume().catch(() => {});
+      }
+    });
     applyCurrentDsp(built);
     applyVolumes();
     if (import.meta.env.DEV) Object.assign(window, { __bcAutomix: built, __bcAnalyzer: analyzer });
@@ -1264,9 +1384,15 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
     // A loop mix holds both elements paused while the stretch deck carries playback.
     const wasLoopMixing = Boolean(graph?.dj.loopMixing);
+    const currentDeck = decks?.[active];
     const audio = getAudio();
-    const hasLoadedAudio = Boolean(audio && decks?.[active]?.loadedTrackId === nowPlaying.videoId);
-    const resuming = !wasLoopMixing && (!hasLoadedAudio || !audio || audio.paused || status === 'error');
+    const hasLoadedAudio = Boolean(audio && currentDeck?.loadedTrackId === nowPlaying.videoId);
+    const audioHasError = Boolean(audio?.error);
+    const missingDirectSrc = Boolean(
+      currentDeck?.directUrlActive && audio && !audio.currentSrc && !audio.src && !currentDeck.hls,
+    );
+    const needsFreshLoad = !hasLoadedAudio || !audio || audioHasError || missingDirectSrc || status === 'error';
+    const resuming = !wasLoopMixing && (needsFreshLoad || audio.paused);
     // A routed graph left suspended (no gesture when it was built) would play silence.
     if (resuming) void graph?.ctx.resume();
     // A listener in a party the host has locked: the press moves this device alone.
@@ -1277,15 +1403,24 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       if (audio && !audio.paused) audio.pause();
       graph?.tap?.flush();
       set({ status: 'paused' });
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
-    } else if (!hasLoadedAudio || !audio || status === 'error') {
-      // A stopped, failed, or restored session track starts again from its saved timestamp.
-      const startSec = restoredPositionSec ?? (hasLoadedAudio ? (audio?.currentTime ?? 0) : 0);
+      if (!isTauriDesktop() && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    } else if (needsFreshLoad) {
+      // A stopped, errored, or restored session track starts again from its saved timestamp.
+      const startSec = restoredPositionSec ?? (hasLoadedAudio && audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
       restoredPositionSec = null;
       void startAt(index, { startSec });
     } else if (audio.paused) {
       // In a party, a resume waits for the instant the server schedules for everyone.
-      if (!partyHooks?.shouldDeferPlay()) void audio.play().catch((e: unknown) => trackLog.w(`play() refused: ${String(e)}`));
+      if (!partyHooks?.shouldDeferPlay()) {
+        void audio.play().catch((e: unknown) => {
+          if (e instanceof DOMException && e.name === 'NotAllowedError') {
+            trackLog.w(`play() refused: ${String(e)}`);
+            return;
+          }
+          trackLog.w(`play() failed (${String(e)}); reloading stream`, nowPlaying.videoId);
+          void startAt(index, { startSec: Number.isFinite(audio.currentTime) ? audio.currentTime : 0 });
+        });
+      }
     } else {
       cancelQualityUpgrade();
       cancelCrossfade();
@@ -1859,14 +1994,34 @@ async function beginAudioElementPlayback(params: {
   settings: AudioSettings | null;
   streamInfo: string;
   streamStats: (StreamStats & { client: string }) | null;
+  mimeType?: string | null;
+  format?: string | null;
+  originalUrl?: string | null;
 }): Promise<void> {
-  const { deck, entry, url, token, startSec, autoplay, settings, streamInfo, streamStats } = params;
+  const {
+    deck,
+    entry,
+    url,
+    token,
+    startSec,
+    autoplay,
+    settings,
+    streamInfo,
+    streamStats,
+    mimeType,
+    format,
+    originalUrl,
+  } = params;
   if (token !== loadToken) return;
   deck.loadedTrackId = null;
   await deck.engine.stop().catch(() => {});
   if (token !== loadToken) return;
   deck.directUrlActive = true;
-  deck.audio.src = url;
+  await attachAudioSource(deck, url, { mimeType, format, originalUrl });
+  if (token !== loadToken) {
+    silenceDeck(deck);
+    return;
+  }
   applyEffectivePlaybackRate(settings);
   if (startSec > 0) deck.audio.currentTime = startSec;
   if (autoplay) {
@@ -1912,8 +2067,9 @@ async function tryPlayResolvedReplacement(params: {
   const { deck, entry, replacement, token, startSec, autoplay, exclusive, settings } = params;
   const trackId = entry.track.videoId;
   const { payload, streamMeta, codecLabel, streamInfo, streamStats } = formatReplacementMeta(replacement);
+  const hlsStream = isHlsStream(payload.stream.url, payload.stream.mimeType, payload.stream.format);
 
-  if (exclusive) {
+  if (exclusive && !hlsStream) {
     try {
       await beginNativeTrackPlayback({
         entry,
@@ -1952,13 +2108,16 @@ async function tryPlayResolvedReplacement(params: {
       settings,
       streamInfo,
       streamStats,
+      mimeType: payload.stream.mimeType,
+      format: payload.stream.format,
+      originalUrl: payload.stream.url,
     });
     return true;
   } catch (err) {
     if (token !== loadToken) return true;
     silenceDeck(deck);
     trackLog.w(
-      `Source playback failed for ${streamMeta.sourceName}, falling back to YouTube Music: ${err instanceof Error ? err.message : String(err)}`,
+      `Source playback failed for ${streamMeta.sourceName}, falling back: ${err instanceof Error ? err.message : String(err)}`,
       trackId,
     );
     return false;
@@ -1991,7 +2150,9 @@ async function upgradeActiveTrackToSource(params: {
   if (!canStillUpgrade()) return;
 
   const { payload, streamMeta, codecLabel, streamInfo, streamStats } = formatReplacementMeta(replacement);
+  const hlsStream = isHlsStream(payload.stream.url, payload.stream.mimeType, payload.stream.format);
   const exclusive = isExclusiveOutputMode(settings?.outputMode);
+  if (exclusive && hlsStream) return;
 
   if (exclusive) {
     try {
@@ -2101,7 +2262,15 @@ async function upgradeActiveTrackToSource(params: {
       back.audio.volume = 0;
     }
     back.directUrlActive = true;
-    back.audio.src = payload.proxyUrl;
+    await attachAudioSource(back, payload.proxyUrl, {
+      mimeType: payload.stream.mimeType,
+      format: payload.stream.format,
+      originalUrl: payload.stream.url,
+    });
+    if (aborted || !canStillUpgrade()) {
+      abortUpgrade();
+      return;
+    }
     applyEffectivePlaybackRate(settings);
 
     await waitForAudioReady(
@@ -2148,7 +2317,7 @@ async function upgradeActiveTrackToSource(params: {
 
     back.audio.currentTime = front.audio.currentTime;
     await back.audio.play();
-    if (aborted || !canStillUpgrade()) {
+    if (aborted || !canStillUpgrade() || back.audio.error) {
       abortUpgrade();
       return;
     }
@@ -2217,7 +2386,10 @@ async function upgradeActiveTrackToSource(params: {
 }
 
 /** Loads queue[at] into the deck in front and plays it. `auto` marks a move the player made on its own. */
-async function startAt(at: number, { startSec = 0, auto = false, autoplay = true } = {}): Promise<void> {
+async function startAt(
+  at: number,
+  { startSec = 0, auto = false, autoplay = true, backupOnly = false } = {},
+): Promise<void> {
   const state = usePlayer.getState();
   const entry = state.queue[at];
   if (!entry) return;
@@ -2229,7 +2401,12 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
   const token = ++loadToken;
   pendingStartSec = startSec;
   const trackId = entry.track.videoId;
+  if (!backupOnly) {
+    fatalBackupAttempted.delete(trackId);
+    elementRecoveryAttempted.delete(trackId);
+  }
   const isRemoteFile = trackId.startsWith('webdav:') || trackId.startsWith('smb:');
+  const isBackupTrack = trackId.startsWith('backup:');
   const isDirectLibrary = trackId.startsWith('local:') || isRemoteFile;
 
   silenceLocalAudioImmediate();
@@ -2399,19 +2576,50 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     }
 
     const { directSourceStream, streamingQuality } = usePlayer.getState();
-    let backgroundLookup: Promise<ResolvedPlaybackSource | null> | null = null;
+    const baseResolveOpts: ReplacementResolveOptions = {
+      streamingQuality,
+      outputMode: settings?.outputMode ?? 'shared',
+      activeDevice: getActiveOutputDevice(settings ?? null),
+      shouldCancel: () => token !== loadToken,
+    };
 
-    if (isTauriDesktop() && !isDirectLibrary) {
+    if (isBackupTrack) {
+      const cached = getBackupCandidateByVideoId(trackId);
+      const resolvedBackup =
+        (cached ? await resolveCandidatePlaybackSource(cached) : null) ??
+        (await resolveBackupPlaybackSource(entry.track, {
+          ...baseResolveOpts,
+          maxQueriesPerSource: 2,
+          timeoutMs: DIRECT_SOURCE_WAIT_MS,
+        }));
+      if (token !== loadToken) return;
+      if (!resolvedBackup) {
+        throw new Error('Backup music client could not load this track');
+      }
+      const started = await tryPlayResolvedReplacement({
+        deck,
+        entry,
+        replacement: resolvedBackup,
+        token,
+        startSec,
+        autoplay,
+        exclusive,
+        settings,
+      });
+      if (!started && token === loadToken) {
+        throw new Error('Backup audio stream failed to start');
+      }
+      return;
+    }
+
+    let backgroundLookup: Promise<ResolvedPlaybackSource | null> | null = null;
+    const attemptedSourceIds = new Set<string>();
+
+    if (isTauriDesktop() && !isDirectLibrary && !backupOnly) {
       if (!useSources.getState().loaded) {
         await useSources.getState().loadFromBackend().catch(() => {});
         if (token !== loadToken) return;
       }
-      const baseResolveOpts: ReplacementResolveOptions = {
-        streamingQuality,
-        outputMode: settings?.outputMode ?? 'shared',
-        activeDevice: getActiveOutputDevice(settings ?? null),
-        shouldCancel: () => token !== loadToken,
-      };
       const hasSources = listEligibleSourceIds(baseResolveOpts).length > 0;
 
       if (hasSources && directSourceStream) {
@@ -2433,6 +2641,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
             settings,
           });
           if (started) return;
+          attemptedSourceIds.add(replacement.candidate.sourceId);
         }
       } else if (hasSources) {
         const inFlight = resolveReplacementSource(entry.track, {
@@ -2463,6 +2672,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
               settings,
             });
             if (started) return;
+            attemptedSourceIds.add(raceOutcome.res.candidate.sourceId);
           }
         } else {
           backgroundLookup = inFlight;
@@ -2470,7 +2680,37 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
       }
     }
 
+    const tryBackupFallback = async (): Promise<boolean> => {
+      if (!isTauriDesktop() || isDirectLibrary || !useSources.getState().backupFallbackEnabled) return false;
+      const backup = await resolveBackupPlaybackSource(entry.track, {
+        ...baseResolveOpts,
+        maxQueriesPerSource: 2,
+        timeoutMs: DIRECT_SOURCE_WAIT_MS,
+        excludeSourceIds: attemptedSourceIds,
+      });
+      if (token !== loadToken) return true;
+      if (!backup) return false;
+      const started = await tryPlayResolvedReplacement({
+        deck,
+        entry,
+        replacement: backup,
+        token,
+        startSec,
+        autoplay,
+        exclusive,
+        settings,
+      });
+      if (!started) attemptedSourceIds.add(backup.candidate.sourceId);
+      return started;
+    };
+
+    if (backupOnly) {
+      if (await tryBackupFallback()) return;
+      throw new Error('No YouTube client or backup music client would play this track');
+    }
+
     if (!extensionReady()) {
+      if (await tryBackupFallback()) return;
       usePlayer.setState({
         index: at,
         nowPlaying: { ...hintOf(entry.track), title: entry.track.title || 'Can’t play this here yet' },
@@ -2482,7 +2722,15 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
 
     deck.directUrlActive = false;
     deck.loadedTrackId = null;
-    const track = await deck.engine.load(trackId, { startSec, autoplay });
+    let track: LoadedTrack;
+    try {
+      track = await deck.engine.load(trackId, { startSec, autoplay });
+    } catch (ytErr) {
+      if (token !== loadToken || (ytErr instanceof Error && ytErr.name === 'SupersededError')) throw ytErr;
+      trackLog.w(`YouTube failed (${ytErr instanceof Error ? ytErr.message : String(ytErr)}); trying backup sources`, trackId);
+      if (await tryBackupFallback()) return;
+      throw ytErr;
+    }
     if (token !== loadToken) {
       silenceDeck(deck);
       return;
@@ -2740,50 +2988,90 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const playingId = playing.videoId;
   refilling ??= (async () => {
     try {
+      const appendExtra = (extra: Track[], sourceIdSuffix: string, label: string) => {
+        const latest = usePlayer.getState();
+        if (!extra.length) {
+          exhaustedSeeds.add(seedTrack.videoId);
+          return false;
+        }
+        const source: QueueSource = { title: `${seedTrack.title} Radio`, type: 'radio', id: `RDAMVM${sourceIdSuffix}` };
+        if (latest.queue[latest.index]?.track.videoId !== playingId || !latest.autoplay) {
+          autoplaySeed = null;
+          return true;
+        }
+        usePlayer.setState({ queue: [...latest.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
+        trackLog.i(`AutoPlay added ${extra.length} ${label} tracks from ${seedTrack.title}`, seedTrack.videoId);
+        return true;
+      };
+
+      const tryBackupAutoplay = async (): Promise<boolean> => {
+        if (!isTauriDesktop() || !useSources.getState().backupFallbackEnabled) return false;
+        const parsed = parseBackupTrackVideoId(seedTrack.videoId);
+        const candidates = await desktopApi
+          .sourcesRelatedBackup(
+            parsed?.sourceId ?? 'soundcloud',
+            parsed?.trackId ?? seedTrack.videoId,
+            seedTrack.title,
+            artistLine(seedTrack),
+          )
+          .catch(() => []);
+        const latest = usePlayer.getState();
+        const existingIds = new Set(latest.queue.map((e) => e.track.videoId));
+        const mapped = candidates
+          .map(candidateToTrack)
+          .filter((t) => !existingIds.has(t.videoId) && t.title.toLowerCase() !== seedTrack.title.toLowerCase())
+          .slice(0, normalizeAutoplayQueueSize(latest.autoplayQueueSize));
+        return appendExtra(mapped, seedTrack.videoId, 'backup');
+      };
+
+      if (seedTrack.videoId.startsWith('backup:')) {
+        await tryBackupAutoplay();
+        return;
+      }
+
       const profile = await buildTasteProfile();
       const snapshotBefore = usePlayer.getState();
-      const pool = await gatherCandidates({
-        seed: seedTrack,
-        sessionAnchor: lastCompletedTrack,
-        existingTracks: snapshotBefore.queue.map((e) => e.track),
-        targetCount: needed,
-        profile,
-      });
-      const current = usePlayer.getState();
-      const latestNeeded =
-        normalizeAutoplayQueueSize(current.autoplayQueueSize) -
-        current.queue.slice(current.index + 1).filter((e) => e.tier === 'autoplay').length;
-      if (latestNeeded <= 0) return;
+      let extra: Track[] = [];
+      let resolvedSeed = seedTrack.videoId;
+      try {
+        const pool = await gatherCandidates({
+          seed: seedTrack,
+          sessionAnchor: lastCompletedTrack,
+          existingTracks: snapshotBefore.queue.map((e) => e.track),
+          targetCount: needed,
+          profile,
+        });
+        const current = usePlayer.getState();
+        const latestNeeded =
+          normalizeAutoplayQueueSize(current.autoplayQueueSize) -
+          current.queue.slice(current.index + 1).filter((e) => e.tier === 'autoplay').length;
+        if (latestNeeded <= 0) return;
 
-      const automixMeta = await readOptionalAutomixHints([
-        seedTrack.videoId,
-        ...pool.items.slice(0, 35).map((item) => item.track.videoId),
-      ]);
-      const ranked = selectSmartQueue({
-        seed: seedTrack,
-        sessionAnchor: lastCompletedTrack,
-        existing: current.queue.map((e) => e.track),
-        pool,
-        profile,
-        mode: current.autoplayMode,
-        limit: latestNeeded,
-        sessionSkippedArtists,
-        automixMeta,
-      });
-      const extra = ranked.map((r) => r.track);
-      if (!extra.length) {
-        exhaustedSeeds.add(seedTrack.videoId);
+        const automixMeta = await readOptionalAutomixHints([
+          seedTrack.videoId,
+          ...pool.items.slice(0, 35).map((item) => item.track.videoId),
+        ]);
+        const ranked = selectSmartQueue({
+          seed: seedTrack,
+          sessionAnchor: lastCompletedTrack,
+          existing: current.queue.map((e) => e.track),
+          pool,
+          profile,
+          mode: current.autoplayMode,
+          limit: latestNeeded,
+          sessionSkippedArtists,
+          automixMeta,
+        });
+        extra = ranked.map((r) => r.track);
+        resolvedSeed = pool.resolvedSeedVideoId ?? seedTrack.videoId;
+      } catch {
+        // Fall through to backup related tracks below.
+      }
+
+      if (!extra.length && (await tryBackupAutoplay())) {
         return;
       }
-      const sourceId = pool.resolvedSeedVideoId ?? seedTrack.videoId;
-      const source: QueueSource = { title: `${seedTrack.title} Radio`, type: 'radio', id: `RDAMVM${sourceId}` };
-      // Still on the same track? One that moved on gets its own top-up.
-      if (current.queue[current.index]?.track.videoId !== playingId || !current.autoplay) {
-        autoplaySeed = null;
-        return;
-      }
-      usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
-      trackLog.i(`AutoPlay added ${extra.length} personalized tracks (${current.autoplayMode}) from ${seedTrack.title}`, seedTrack.videoId);
+      appendExtra(extra, resolvedSeed, `personalized (${usePlayer.getState().autoplayMode})`);
     } catch (error) {
       trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seedTrack.videoId);
       autoplaySeed = null;
@@ -2976,11 +3264,32 @@ function bindElement(deck: Deck, n: number) {
     if (curStatus === 'error' && status !== 'playing') return;
     usePlayer.setState({ status });
   };
+  const engineRecovering = () => Boolean((deck.engine as { isRecovering?: boolean }).isRecovering);
   element.addEventListener('playing', () => set('playing'));
   element.addEventListener('pause', () => {
-    if (!element.ended) set('paused');
+    if (!element.ended && !engineRecovering()) set('paused');
   });
-  element.addEventListener('waiting', () => set('buffering'));
+  element.addEventListener('waiting', () => {
+    if (!engineRecovering()) set('buffering');
+  });
+  element.addEventListener('error', () => {
+    if (!ownsActiveTrack() || holding || engineRecovering()) return;
+    const { nowPlaying, index, status } = usePlayer.getState();
+    const vid = nowPlaying?.videoId ?? deck.loadedTrackId;
+    const mediaMsg = element.error?.message || `Media error code ${element.error?.code ?? 0}`;
+    if (vid && deck.directUrlActive && index >= 0 && !elementRecoveryAttempted.has(vid) && status !== 'error') {
+      if (elementRecoveryAttempted.size > 64) elementRecoveryAttempted.clear();
+      elementRecoveryAttempted.add(vid);
+      const resumeSec = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+      trackLog.w(`direct audio error (${mediaMsg}); retrying stream at ${resumeSec.toFixed(1)}s`, vid);
+      void startAt(index, { startSec: resumeSec, autoplay: true });
+      return;
+    }
+    if (deck.directUrlActive) {
+      trackLog.e(`stream failed: ${mediaMsg}`, vid);
+      usePlayer.setState({ status: 'error', error: mediaMsg || 'Stream playback failed' });
+    }
+  });
   element.addEventListener('ended', () => {
     if (!ownsActiveTrack() || holding) return;
     endedListeners.forEach((listener) => listener());
@@ -2999,10 +3308,14 @@ function bindElement(deck: Deck, n: number) {
     });
   }
   element.addEventListener('play', () => {
-    if (ownsActiveTrack() && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+    if (!isTauriDesktop() && ownsActiveTrack() && 'mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = 'playing';
+    }
   });
   element.addEventListener('pause', () => {
-    if (ownsActiveTrack() && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    if (!isTauriDesktop() && ownsActiveTrack() && !engineRecovering() && 'mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = 'paused';
+    }
   });
 }
 
@@ -3011,7 +3324,8 @@ function bindElement(deck: Deck, n: number) {
 let handlersBound = false;
 
 function updateMediaSession(track: NowPlaying | null) {
-  if (!('mediaSession' in navigator)) return;
+  // Desktop uses native Rust SMTC (souvlaki); registering WebView2 MediaSession causes duplicate pause events.
+  if (isTauriDesktop() || !('mediaSession' in navigator)) return;
   const session = navigator.mediaSession;
   if (!track) {
     session.metadata = null;
@@ -3051,7 +3365,7 @@ function updateMediaSession(track: NowPlaying | null) {
 
 function updatePositionState() {
   const audio = getAudio();
-  if (!audio || !('mediaSession' in navigator) || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+  if (isTauriDesktop() || !audio || !('mediaSession' in navigator) || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
   try {
     navigator.mediaSession.setPositionState({
       duration: audio.duration,

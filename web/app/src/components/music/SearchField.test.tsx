@@ -24,15 +24,22 @@ const mockSuggestions: Suggestions = {
 };
 
 const playTrackSpy = vi.fn();
+const suggestOverride: {
+  fn: ((q: string) => { data?: Suggestions; isFetching?: boolean }) | null;
+} = { fn: null };
 
 vi.mock('@/data/music/queries', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/data/music/queries')>();
   return {
     ...actual,
     useSignedIn: () => false,
-    useSuggestions: (q: string) => ({
-      data: q.trim().length > 0 ? mockSuggestions : undefined,
-    }),
+    useSuggestions: (q: string) =>
+      suggestOverride.fn
+        ? suggestOverride.fn(q)
+        : {
+            data: q.trim().length > 0 ? mockSuggestions : undefined,
+            isFetching: false,
+          },
   };
 });
 
@@ -56,6 +63,7 @@ describe('SearchField', () => {
   });
 
   afterEach(() => {
+    suggestOverride.fn = null;
     act(() => root.unmount());
     host.remove();
   });
@@ -189,5 +197,55 @@ describe('SearchField', () => {
 
     const input = host.querySelector<HTMLInputElement>('input[data-music-search="true"]');
     expect(input?.className).toContain('glass-search-pill');
+  });
+
+  it('shows loading status while fetching empty suggestions and fallback Search option when empty', () => {
+    suggestOverride.fn = () => ({ data: undefined, isFetching: true });
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <SearchField initial="tarot" onSearch={vi.fn()} />
+        </MemoryRouter>,
+      );
+    });
+    const input = host.querySelector<HTMLInputElement>('input[data-music-search="true"]')!;
+    act(() => {
+      input.focus();
+    });
+
+    expect(host.querySelector('[role="listbox"] [role="status"]')?.textContent).toContain('Finding suggestions');
+    expect(host.querySelectorAll('[role="listbox"] [role="option"]').length).toBe(0);
+
+    suggestOverride.fn = () => ({ data: { queries: [], items: [] }, isFetching: false });
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <SearchField initial="tarot" onSearch={vi.fn()} />
+        </MemoryRouter>,
+      );
+    });
+    const opts = host.querySelectorAll('[role="listbox"] [role="option"]');
+    expect(opts.length).toBe(1);
+    expect(opts[0]!.textContent).toContain('Search "tarot"');
+  });
+
+  it('prevents mousedown blur on Clear button so refocusing stays uninterrupted', () => {
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <SearchField initial="tarot" onSearch={vi.fn()} />
+        </MemoryRouter>,
+      );
+    });
+    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear"]')!;
+    const md = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    act(() => {
+      clearBtn.dispatchEvent(md);
+      clearBtn.click();
+    });
+    expect(md.defaultPrevented).toBe(true);
+    const input = host.querySelector<HTMLInputElement>('input[data-music-search="true"]')!;
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
   });
 });

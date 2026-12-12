@@ -13,14 +13,14 @@ import { botguard } from './botguard';
  * "The page needs to be reloaded" and WEB_EMBEDDED "This video is unavailable",
  * so those two are left out. googlevideo's own SABR example uses VISIONOS.
  */
-export const CLIENT_ORDER = ['VISIONOS', 'YTMUSIC', 'WEB', 'MWEB'] as const;
+export const CLIENT_ORDER = ['VISIONOS', 'ANDROID_VR', 'IOS', 'YTMUSIC', 'WEB', 'MWEB', 'ANDROID'] as const;
 export type PlayerClientName = (typeof CLIENT_ORDER)[number];
 
 /**
  * The BotGuard (WebPO) clients. As on Android (PoTokenGenerator /
  * InnerTubeX's WEB_BOTGUARD provider), they get two tokens: one bound to the
  * session's visitor data for the player request, and one bound to the
- * videoId for the stream. VISIONOS is not one of them.
+ * videoId for the stream. Native/mobile/VR clients are not BotGuard clients.
  */
 const WEBPO_CLIENTS: ReadonlySet<PlayerClientName> = new Set(['YTMUSIC', 'WEB', 'MWEB']);
 
@@ -33,11 +33,16 @@ async function playerRequestToken(yt: Innertube, client: PlayerClientName): Prom
   if (!WEBPO_CLIENTS.has(client)) return undefined;
   const visitorData = yt.session.context.client.visitorData;
   if (!visitorData) return undefined;
-  return botguard.mint(decodeURIComponent(visitorData));
+  try {
+    return await botguard.mint(decodeURIComponent(visitorData));
+  } catch (error) {
+    trackLog.w(`BotGuard mint failed for ${client}; continuing without player PO token: ${String(error)}`);
+    return undefined;
+  }
 }
 
-/** StreamResolver: how many clients are worth trying for one track. */
-export const CLIENT_ATTEMPTS = 3;
+/** StreamResolver: walk the full fallback pool if earlier clients refuse or stall. */
+export const CLIENT_ATTEMPTS = CLIENT_ORDER.length;
 /** InnerTubeXResolver.EXCLUDE_MS: a client that refused a track sits out for this long. */
 const EXCLUDE_MS = 10 * 60_000;
 /** StreamResolver.UNPLAYABLE_TTL_MS: a settled "no" isn't asked again for this long. */
@@ -131,7 +136,7 @@ function clientOrder(): readonly PlayerClientName[] {
  * way (WEB_REMIX with cookies, InnerTubeX). VISIONOS follows in case the
  * session is honoured there too.
  */
-const SIGNED_ORDER: readonly PlayerClientName[] = ['YTMUSIC', 'WEB', 'VISIONOS'];
+const SIGNED_ORDER: readonly PlayerClientName[] = ['YTMUSIC', 'WEB', 'MWEB', 'VISIONOS'];
 
 export function clientsFor(videoId: string, signed = false): PlayerClientName[] {
   const entries = excluded.get(keyOf(videoId, signed));
@@ -216,7 +221,13 @@ export async function resolvePlayer(
   if (known) throw new UnplayableError(known.reason, known.ageGated);
 
   const { Utils, YT } = await import('youtubei.js/web');
-  const candidates = clientsFor(videoId, signed).filter((c) => !skip.has(c)).slice(0, CLIENT_ATTEMPTS);
+  let eligible = clientsFor(videoId, signed).filter((c) => !skip.has(c));
+  if (eligible.length === 0 && skip.size === 0) {
+    // Allow manual retries to re-probe clients whose transient exclusions have accumulated.
+    excluded.delete(keyOf(videoId, signed));
+    eligible = clientsFor(videoId, signed);
+  }
+  const candidates = eligible.slice(0, CLIENT_ATTEMPTS);
   let lastReason = 'No YouTube client would play this track';
   let permanent: string | null = null;
   let ageGated = false;

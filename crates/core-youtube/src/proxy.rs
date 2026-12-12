@@ -177,12 +177,34 @@ pub fn rewrite_request_headers(target: &Url, headers: &mut HeaderMap) {
     } else if host == "www.youtube.com" && path.starts_with("/youtubei/") {
         set_impersonation(headers, "https://www.youtube.com", true);
     } else if host == "googlevideo.com" || host.ends_with(".googlevideo.com") {
-        // VISIONOS direct media URLs return 403 mid-track if Origin or Referer are attached.
-        let is_visionos = target
+        // Non-web YouTube app clients (VISIONOS, IOS, ANDROID_VR, ANDROID) fail mid-track with 403 if browser Origin/Referer are injected.
+        let client_tag = target
             .query_pairs()
-            .any(|(k, v)| k == "c" && v.eq_ignore_ascii_case("VISIONOS"));
-        if !is_visionos {
-            set_impersonation(headers, "https://www.youtube.com", false);
+            .find(|(k, _)| k == "c")
+            .map(|(_, v)| v.to_ascii_uppercase());
+        match client_tag.as_deref() {
+            Some("VISIONOS") => {}
+            Some("IOS") => {
+                headers.insert(
+                    "user-agent",
+                    HeaderValue::from_static("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"),
+                );
+            }
+            Some("ANDROID_VR") => {
+                headers.insert(
+                    "user-agent",
+                    HeaderValue::from_static("com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+                );
+            }
+            Some("ANDROID") => {
+                headers.insert(
+                    "user-agent",
+                    HeaderValue::from_static("com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"),
+                );
+            }
+            _ => {
+                set_impersonation(headers, "https://www.youtube.com", false);
+            }
         }
     } else if host == "music.apple.com" || host == "amp-api.music.apple.com" {
         set_impersonation(headers, "https://music.apple.com", false);
@@ -215,9 +237,14 @@ fn is_allowed_host(target: &Url, allow_loopback: bool) -> bool {
         "music.youtube.com"
             | "www.youtube.com"
             | "youtube.com"
+            | "suggestqueries.google.com"
             | "music.apple.com"
             | "amp-api.music.apple.com"
+            | "itunes.apple.com"
             | "open.spotify.com"
+            | "www.jiosaavn.com"
+            | "api-v2.soundcloud.com"
+            | "api.soundcloud.com"
     ) || host.ends_with(".googlevideo.com")
         || host.ends_with(".ytimg.com")
         || host.ends_with(".ggpht.com")
@@ -226,6 +253,9 @@ fn is_allowed_host(target: &Url, allow_loopback: bool) -> bool {
         || host.ends_with(".apple.com")
         || host.ends_with(".scdn.co")
         || host.ends_with(".spotifycdn.com")
+        || host.ends_with(".sndcdn.com")
+        || host.ends_with(".soundcloud.cloud")
+        || host.ends_with(".saavncdn.com")
 }
 
 fn cors_headers(map: &mut HeaderMap) {
@@ -660,6 +690,41 @@ mod tests {
         rewrite_request_headers(&url, &mut headers);
         assert_eq!(headers.get("origin").unwrap(), "https://www.youtube.com");
         assert_eq!(headers.get("referer").unwrap(), "https://www.youtube.com/");
+    }
+
+    #[test]
+    fn mobile_and_vr_googlevideo_strip_origin_and_set_client_ua() {
+        for (client, expected_ua_part) in [
+            ("IOS", "com.google.ios.youtube"),
+            ("ANDROID_VR", "com.google.android.apps.youtube.vr.oculus"),
+            ("ANDROID", "com.google.android.youtube/"),
+        ] {
+            let url = Url::parse(&format!(
+                "https://rr1---sn.googlevideo.com/videoplayback?itag=140&c={client}"
+            ))
+            .unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert("origin", HeaderValue::from_static("http://localhost:5173"));
+            headers.insert("referer", HeaderValue::from_static("http://localhost:5173/"));
+            rewrite_request_headers(&url, &mut headers);
+            assert!(headers.get("origin").is_none());
+            assert!(headers.get("referer").is_none());
+            let ua = headers.get("user-agent").unwrap().to_str().unwrap();
+            assert!(ua.contains(expected_ua_part), "unexpected UA for {client}: {ua}");
+        }
+    }
+
+    #[test]
+    fn allowed_hosts_include_backup_music_cdns() {
+        for host_url in [
+            "https://suggestqueries.google.com/complete/search?q=tarot",
+            "https://api-v2.soundcloud.com/search/tracks?q=tarot",
+            "https://playback.media-streaming.soundcloud.cloud/abc/playlist.m3u8",
+            "https://aac.saavncdn.com/123/track_320.mp4",
+        ] {
+            let parsed = Url::parse(host_url).unwrap();
+            assert!(is_allowed_host(&parsed, false), "host should be allowed: {host_url}");
+        }
     }
 
     #[tokio::test]

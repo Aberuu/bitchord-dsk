@@ -241,6 +241,7 @@ pub async fn search_songs(http: &reqwest::Client, query: &str) -> Result<Vec<Sou
                 explicit,
                 artwork_url: upgrade_artwork_url(&item.image),
                 stream_url: Some(picked.url),
+                resolver_url: None,
                 headers: HashMap::new(),
                 mime_type: Some("audio/mp4".to_string()),
                 format: Some("mp4".to_string()),

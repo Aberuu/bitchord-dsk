@@ -90,6 +90,8 @@ export class YouTubeEngine {
   private yt: Innertube | null = null;
   private generation = 0;
   private loading = false;
+  private recovering = false;
+  private recoveryState: { videoId: string; count: number } = { videoId: '', count: 0 };
   private current: { videoId: string; client: PlayerClientName; signed: boolean } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
   private direct: ResolvedPlayer | null = null;
@@ -99,6 +101,13 @@ export class YouTubeEngine {
   onFatal: (videoId: string, message: string, permanent: boolean) => void = () => {};
   /** Raised when the engine moved a track to another client mid-playback. */
   onRecovered: (track: LoadedTrack) => void = () => {};
+  /** Consulted before mid-stream recovery so an already-stalled <audio> resumes if playback was intended. */
+  shouldResumeOnRecover: () => boolean = () => true;
+
+  /** True while the engine is switching clients/reloading internally (suppresses transient pause events). */
+  get isRecovering(): boolean {
+    return this.recovering;
+  }
 
   constructor(audio: HTMLAudioElement) {
     this.audio = audio;
@@ -171,20 +180,39 @@ export class YouTubeEngine {
       let lastError: unknown = null;
       let yt = this.yt;
       let signed = false;
+      let triedSigned = false;
+      let triedAnon = true;
       for (let attempt = 0; attempt < CLIENT_ATTEMPTS; attempt++) {
         let resolved: ResolvedPlayer;
         try {
           resolved = await timed('player request', videoId, () => resolvePlayer(yt, videoId, skip, signed));
         } catch (error) {
-          // An age gate is a verdict on the visitor, not the track: ask again
-          // as the signed-in user, through the extension (prompt §5.3).
-          if (!(error instanceof UnplayableError && error.ageGated) || signed || !ytAuthSnapshot().signedIn) throw error;
-          trackLog.i('age-restricted; asking again signed in', videoId);
-          yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
-          signed = true;
-          skip.clear();
-          attempt = -1;
-          continue;
+          lastError = error;
+          const isPermanentNonAge = error instanceof UnplayableError && !error.ageGated;
+          if (!isPermanentNonAge && !triedSigned && ytAuthSnapshot().signedIn) {
+            trackLog.i(
+              error instanceof UnplayableError && error.ageGated
+                ? 'age-restricted; asking again signed in'
+                : 'anonymous clients failed; trying signed-in InnerTube session',
+              videoId,
+            );
+            yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
+            signed = true;
+            triedSigned = true;
+            skip.clear();
+            attempt = -1;
+            continue;
+          }
+          if (!isPermanentNonAge && signed && !triedAnon) {
+            trackLog.i('signed-in clients failed; falling back to anonymous InnerTube session', videoId);
+            yt = this.yt;
+            signed = false;
+            triedAnon = true;
+            skip.clear();
+            attempt = -1;
+            continue;
+          }
+          throw error;
         }
         this.checkCurrent(generation);
         try {
@@ -200,6 +228,18 @@ export class YouTubeEngine {
           skip.add(resolved.client);
           excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
         }
+      }
+      if (!triedSigned && ytAuthSnapshot().signedIn && !(lastError instanceof UnplayableError && !lastError.ageGated)) {
+        trackLog.i('anonymous streaming clients exhausted; trying signed-in session', videoId);
+        const signedYt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
+        const resolved = await timed('player request', videoId, () => resolvePlayer(signedYt, videoId, new Set(), true));
+        this.checkCurrent(generation);
+        const track = await this.startStream(player, resolved, startSec, autoplay, generation);
+        trackLog.i(
+          `playing via ${track.client} (signed in fallback), ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
+          videoId,
+        );
+        return track;
       }
       throw lastError instanceof Error ? lastError : new Error('No YouTube client could stream this track');
     } catch (error) {
@@ -289,7 +329,7 @@ export class YouTubeEngine {
     }
     // BotGuard clients attach the streaming token to every media URL, as
     // InnerTubeX does on Android (`pot`, bound to the videoId).
-    const pot = usesWebPo(client) ? await botguard.mint(videoId) : undefined;
+    const pot = usesWebPo(client) ? await botguard.mint(videoId).catch(() => undefined) : undefined;
     return info.toDash({
       format_filter: (format) => format.has_video || !format.has_audio,
       url_transformer: (url) => {
@@ -323,7 +363,7 @@ export class YouTubeEngine {
     if (!largest || largest.width! / largest.height! < MIN_VIDEO_ASPECT) return null;
     const heights = [...new Set(pictures.map((f) => f.height!))].sort((a, b) => b - a);
     const wanted = height !== null && heights.includes(height) ? height : null;
-    const pot = usesWebPo(client) ? await botguard.mint(videoId) : undefined;
+    const pot = usesWebPo(client) ? await botguard.mint(videoId).catch(() => undefined) : undefined;
     const manifest = await info.toDash({
       // YouTube.js drops the formats this returns true for.
       format_filter: (format) => !format.has_video || format.has_audio || (wanted !== null && format.height !== wanted),
@@ -354,16 +394,21 @@ export class YouTubeEngine {
     // The GVS token is bound to the videoId. A cold-start token answers at
     // once and the real one is minted in the background, so a VOD never
     // waits on BotGuard (Kira).
-    const coldStart = await botguard.coldStartToken(videoId);
+    const coldStart = await botguard.coldStartToken(videoId).catch(() => '');
     let webPoToken: string | undefined;
     let minting = false;
     adapter.onMintPoToken(async () => {
       if (!webPoToken && !minting) {
         minting = true;
-        void botguard.mint(videoId).then((token) => {
-          webPoToken = token;
-          minting = false;
-        });
+        void botguard
+          .mint(videoId)
+          .then((token) => {
+            webPoToken = token;
+          })
+          .catch(() => {})
+          .finally(() => {
+            minting = false;
+          });
       }
       return webPoToken ?? coldStart;
     });
@@ -445,20 +490,38 @@ export class YouTubeEngine {
   private onShakaError(error: shaka.util.Error) {
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
-    if (!isRefusal(error)) {
+    const critical = error.severity === shaka.util.Error.Severity.CRITICAL;
+    if (!critical && !isRefusal(error)) {
       trackLog.d(line, current?.videoId ?? null);
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current || error.severity !== shaka.util.Error.Severity.CRITICAL) return;
+    if (this.loading || !current || !critical) return;
+
+    // Reset recovery counter when switching tracks; stop instead of infinite retries on the same track.
+    if (this.recoveryState.videoId !== current.videoId) {
+      this.recoveryState = { videoId: current.videoId, count: 0 };
+    }
+    if (this.recoveryState.count >= CLIENT_ATTEMPTS) {
+      void this.stop();
+      this.onFatal(current.videoId, describe(error), false);
+      return;
+    }
+    this.recoveryState.count += 1;
+
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
+    this.recovering = true;
     excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
-    const resumeAt = this.audio.currentTime;
-    const wasPlaying = !this.audio.paused;
+    const resumeAt = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+    const wasPlaying = !this.audio.paused || this.shouldResumeOnRecover();
     this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying })
-      .then((track) => this.onRecovered(track))
+      .then((track) => {
+        this.recovering = false;
+        this.onRecovered(track);
+      })
       .catch((failure: unknown) => {
+        this.recovering = false;
         if (failure instanceof SupersededError) return;
         void this.stop();
         this.onFatal(current.videoId, describe(failure), failure instanceof UnplayableError);
@@ -467,6 +530,7 @@ export class YouTubeEngine {
 
   async stop(): Promise<void> {
     this.generation++;
+    this.recovering = false;
     this.current = null;
     this.direct = null;
     await this.player?.unload();

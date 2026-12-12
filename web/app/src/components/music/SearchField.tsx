@@ -58,8 +58,15 @@ export function SearchField({
     if (autoFocus) input.current?.focus();
   }, [autoFocus]);
 
-  const options = buildSuggestionOptions(suggestions.data);
-  const showList = open && value.trim().length > 0 && options.length > 0;
+  const rawOptions = buildSuggestionOptions(suggestions.data);
+  const trimmed = value.trim();
+  const showFallbackRow = trimmed.length > 0 && rawOptions.length === 0 && !suggestions.isFetching;
+  const fallbackOption: SearchOption[] = showFallbackRow
+    ? [{ kind: 'query', text: trimmed, typed: '', rest: `Search "${trimmed}"` }]
+    : [];
+  const options: SearchOption[] = rawOptions.length > 0 ? rawOptions : fallbackOption;
+  const showLoadingRow = open && trimmed.length > 0 && rawOptions.length === 0 && suggestions.isFetching;
+  const showList = open && trimmed.length > 0 && (options.length > 0 || showLoadingRow);
 
   const pick = (option: SearchOption | undefined) => {
     if (menuOpen.current) return;
@@ -148,8 +155,11 @@ export function SearchField({
             type="button"
             className="absolute right-[9px] z-1 grid size-4 place-items-center rounded-full bg-tertiary text-page"
             aria-label="Clear"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setValue('');
+              setActive(-1);
+              setOpen(true);
               input.current?.focus();
             }}
           >
@@ -164,6 +174,12 @@ export function SearchField({
           className={`absolute top-[calc(100%+4px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] ${dropdownClassName ?? 'w-[min(360px,100%)]'} overflow-y-auto rounded-[14px] border border-vibrant-divider/80 glass-search-dropdown py-1.5 scrollbar-compact`}
           role="listbox"
         >
+          {showLoadingRow && (
+            <li role="status" aria-live="polite" className="mx-1.5 flex items-center gap-2 px-2 py-2 type-callout text-secondary">
+              <Search size={13} strokeWidth={2.4} aria-hidden="true" />
+              <span className="truncate">Finding suggestions...</span>
+            </li>
+          )}
           {options.map((option, i) => {
             const prev = i > 0 ? options[i - 1] : undefined;
             const startsQueriesAfterItems = option.kind === 'query' && prev?.kind === 'item';

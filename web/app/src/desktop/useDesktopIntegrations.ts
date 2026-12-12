@@ -96,6 +96,8 @@ export function useDesktopIntegrations(): void {
             break;
           case 'pause':
           case 'stop':
+            // Ignore OS SMTC pause echoes fired while Windows updates track metadata.
+            if (Date.now() - metadataUpdatedAtRef.current < 350) break;
             if (p.status === 'playing' || p.status === 'buffering') p.togglePlay();
             break;
           case 'toggle':
@@ -178,21 +180,30 @@ export function useDesktopIntegrations(): void {
     return () => window.clearInterval(id);
   }, [nativeActive]);
 
+  const lastMetadataKeyRef = useRef('');
+  const metadataUpdatedAtRef = useRef(0);
+
   useEffect(() => {
     if (!isTauriDesktop() || !nowPlaying) return;
     const entry = queue[index]?.track;
     const album = entry?.videoId === nowPlaying.videoId ? entry.album?.name ?? null : null;
     const coverUrl = nowPlaying.artworkUrl ? artworkAtPixels(nowPlaying.artworkUrl, 512) : null;
+    const durationMs = nowPlaying.durationSec > 0 ? Math.round(nowPlaying.durationSec * 1000) : null;
+    const metadataKey = `${nowPlaying.videoId}|${nowPlaying.title}|${nowPlaying.artist}|${album ?? ''}|${coverUrl ?? ''}|${durationMs ?? 0}`;
 
-    void desktopApi
-      .smtcUpdateMetadata({
-        title: nowPlaying.title,
-        artist: nowPlaying.artist,
-        album,
-        coverUrl,
-        durationMs: nowPlaying.durationSec > 0 ? Math.round(nowPlaying.durationSec * 1000) : null,
-      })
-      .catch(() => {});
+    if (lastMetadataKeyRef.current !== metadataKey) {
+      lastMetadataKeyRef.current = metadataKey;
+      metadataUpdatedAtRef.current = Date.now();
+      void desktopApi
+        .smtcUpdateMetadata({
+          title: nowPlaying.title,
+          artist: nowPlaying.artist,
+          album,
+          coverUrl,
+          durationMs,
+        })
+        .catch(() => {});
+    }
 
     if (status === 'playing' && scrobbleRef.current?.videoId !== nowPlaying.videoId) {
       const startedAtMs = Date.now();

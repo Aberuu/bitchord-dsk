@@ -21,6 +21,7 @@ interface SourcesStoreState {
   loaded: boolean;
   addons: AddonConfig[];
   jiosaavnEnabled: boolean;
+  backupFallbackEnabled: boolean;
   trackLengthToleranceSec: number;
   webdav: WebDavStatusView;
   smb: SmbStatusView;
@@ -36,6 +37,7 @@ interface SourcesStoreState {
   reorderAddon: (fromIndex: number, toIndex: number) => Promise<void>;
   probeAllAddons: () => Promise<void>;
   setJiosaavnEnabled: (enabled: boolean) => Promise<void>;
+  setBackupFallbackEnabled: (enabled: boolean) => Promise<void>;
   setTrackLengthToleranceSec: (seconds: number) => Promise<void>;
 
   identifyAddon: (url: string, existingId?: string | null) => Promise<AddonProbeResult>;
@@ -81,6 +83,7 @@ const LOCAL_PREFS_KEY = 'bitchord:sources:ui';
 interface LocalSourcePrefsFallback {
   addons?: AddonConfig[];
   jiosaavnEnabled?: boolean;
+  backupFallbackEnabled?: boolean;
   trackLengthToleranceSec?: number;
 }
 
@@ -92,13 +95,16 @@ function readLocalFallback(): LocalSourcePrefsFallback {
   }
 }
 
-function writeLocalFallback(state: Pick<SourcesStoreState, 'addons' | 'jiosaavnEnabled' | 'trackLengthToleranceSec'>) {
+function writeLocalFallback(
+  state: Pick<SourcesStoreState, 'addons' | 'jiosaavnEnabled' | 'backupFallbackEnabled' | 'trackLengthToleranceSec'>,
+) {
   try {
     localStorage.setItem(
       LOCAL_PREFS_KEY,
       JSON.stringify({
         addons: state.addons,
         jiosaavnEnabled: state.jiosaavnEnabled,
+        backupFallbackEnabled: state.backupFallbackEnabled,
         trackLengthToleranceSec: state.trackLengthToleranceSec,
       }),
     );
@@ -128,6 +134,7 @@ export const useSources = create<SourcesStoreState>((set, get) => ({
   loaded: false,
   addons: initialLocal.addons ?? [],
   jiosaavnEnabled: initialLocal.jiosaavnEnabled ?? false,
+  backupFallbackEnabled: initialLocal.backupFallbackEnabled ?? true,
   trackLengthToleranceSec: normalizeTolerance(
     initialLocal.trackLengthToleranceSec ?? DEFAULT_TRACK_LENGTH_TOLERANCE_SEC,
   ),
@@ -136,10 +143,12 @@ export const useSources = create<SourcesStoreState>((set, get) => ({
   healthByAddonId: {},
 
   applySnapshot(snapshot) {
+    const backupFallbackEnabled = snapshot.backupFallbackEnabled ?? get().backupFallbackEnabled;
     set({
       loaded: true,
       addons: snapshot.addons,
       jiosaavnEnabled: snapshot.jiosaavnEnabled,
+      backupFallbackEnabled,
       trackLengthToleranceSec: normalizeTolerance(snapshot.trackLengthToleranceSec),
       webdav: snapshot.webdav,
       smb: snapshot.smb,
@@ -147,6 +156,7 @@ export const useSources = create<SourcesStoreState>((set, get) => ({
     writeLocalFallback({
       addons: snapshot.addons,
       jiosaavnEnabled: snapshot.jiosaavnEnabled,
+      backupFallbackEnabled,
       trackLengthToleranceSec: snapshot.trackLengthToleranceSec,
     });
   },
@@ -254,6 +264,15 @@ export const useSources = create<SourcesStoreState>((set, get) => ({
     writeLocalFallback({ ...get(), jiosaavnEnabled: enabled });
     if (isTauriDesktop()) {
       const snap = await desktopApi.sourcesSetJiosaavn(enabled);
+      get().applySnapshot(snap);
+    }
+  },
+
+  async setBackupFallbackEnabled(enabled) {
+    set({ backupFallbackEnabled: enabled });
+    writeLocalFallback({ ...get(), backupFallbackEnabled: enabled });
+    if (isTauriDesktop()) {
+      const snap = await desktopApi.sourcesSetBackupFallback(enabled);
       get().applySnapshot(snap);
     }
   },

@@ -126,6 +126,8 @@ pub struct SourceCandidateTrack {
     pub explicit: bool,
     pub artwork_url: Option<String>,
     pub stream_url: Option<String>,
+    #[serde(default)]
+    pub resolver_url: Option<String>,
     pub headers: HashMap<String, String>,
     pub mime_type: Option<String>,
     pub format: Option<String>,
@@ -195,9 +197,32 @@ pub struct SmbStatusView {
 pub struct SourcesSnapshot {
     pub addons: Vec<StoredAddonConfig>,
     pub jiosaavn_enabled: bool,
+    #[serde(default = "default_true_flag")]
+    pub backup_fallback_enabled: bool,
     pub track_length_tolerance_sec: u8,
     pub webdav: WebDavStatusView,
     pub smb: SmbStatusView,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSuggestResult {
+    pub queries: Vec<String>,
+    pub items: Vec<SourceCandidateTrack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupClientHealth {
+    pub id: String,
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+    pub latency_ms: u64,
 }
 
 pub fn addon_has_lossless_capability(config: &StoredAddonConfig) -> bool {

@@ -19,8 +19,8 @@ use core_playback::{
     AsioDriverCapabilities, AudioDeviceInfo, AudioSettings, NativePlaybackSnapshot,
 };
 use core_sources::{
-    AddonHealthStatus, AddonProbeResult, RemoteTrackItem, ResolvedSourceStream,
-    SourceCandidateTrack, SourcesSnapshot,
+    AddonHealthStatus, AddonProbeResult, BackupClientHealth, BackupSuggestResult, RemoteTrackItem,
+    ResolvedSourceStream, SourceCandidateTrack, SourcesSnapshot,
 };
 use core_stats::{
     save_file_bytes, BackupSummary, ListeningSampleInput, PeerDeviceSummary, PeerSyncResult,
@@ -1384,6 +1384,54 @@ pub fn sources_set_jiosaavn(
         .sources
         .set_jiosaavn_enabled(enabled)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn sources_set_backup_fallback(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<SourcesSnapshot, String> {
+    state
+        .sources
+        .set_backup_fallback_enabled(enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sources_suggest_backup(
+    query: String,
+    state: State<'_, AppState>,
+) -> Result<BackupSuggestResult, String> {
+    Ok(state.sources.suggest_backup(&query).await)
+}
+
+#[tauri::command]
+pub async fn sources_search_backup_catalog(
+    query: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SourceCandidateTrack>, String> {
+    Ok(state.sources.search_backup_catalog(&query).await)
+}
+
+#[tauri::command]
+pub async fn sources_related_backup(
+    source_id: String,
+    track_id: String,
+    title: String,
+    artist: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SourceCandidateTrack>, String> {
+    Ok(state
+        .sources
+        .related_backup(&source_id, &track_id, &title, &artist)
+        .await)
+}
+
+#[tauri::command]
+pub async fn sources_probe_backups(
+    state: State<'_, AppState>,
+) -> Result<Vec<BackupClientHealth>, String> {
+    Ok(state.sources.probe_backup_clients().await)
 }
 
 #[tauri::command]

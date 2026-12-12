@@ -11,13 +11,31 @@ import { trackLog } from '../trackLog';
  * (web/extension/lib/rules.ts).
  */
 let instance: Promise<Innertube> | null = null;
+let browseInstance: Promise<Innertube> | null = null;
+let instanceSettled = false;
 
 export function getInnertube(): Promise<Innertube> {
-  instance ??= create().catch((error: unknown) => {
-    instance = null;
+  instance ??= create(simpleRequestFetch, true)
+    .then((yt) => {
+      instanceSettled = true;
+      return yt;
+    })
+    .catch((error: unknown) => {
+      instance = null;
+      instanceSettled = false;
+      throw error;
+    });
+  return instance;
+}
+
+/** Lightweight Innertube client for suggestions/search without waiting for full player JS. */
+export function getBrowseInnertube(): Promise<Innertube> {
+  if (instance && instanceSettled) return instance;
+  browseInstance ??= create(simpleRequestFetch, false).catch((error: unknown) => {
+    browseInstance = null;
     throw error;
   });
-  return instance;
+  return browseInstance;
 }
 
 /**
@@ -188,7 +206,10 @@ async function isFirstRun(): Promise<boolean> {
   }
 }
 
-async function create(fetch: typeof globalThis.fetch = simpleRequestFetch): Promise<Innertube> {
+async function create(
+  fetch: typeof globalThis.fetch = simpleRequestFetch,
+  retrievePlayer = true,
+): Promise<Innertube> {
   const started = performance.now();
   const { Innertube, Platform, UniversalCache } = await import('youtubei.js/web');
 
@@ -202,24 +223,46 @@ async function create(fetch: typeof globalThis.fetch = simpleRequestFetch): Prom
   };
 
   const firstRun = await isFirstRun();
-  try {
-    const yt = await Innertube.create({
-      cache: new UniversalCache(true),
+  const initWith = (persistentCache: boolean) =>
+    Innertube.create({
+      cache: new UniversalCache(persistentCache),
       fetch,
-      retrieve_player: true,
+      retrieve_player: retrievePlayer,
     });
+
+  const logReady = (yt: Innertube, mode: string) => {
     const client = yt.session.context.client;
     trackLog.i(
-      `InnerTube ready in ${Math.round(performance.now() - started)}ms ` +
+      `InnerTube ready in ${Math.round(performance.now() - started)}ms (${mode}) ` +
         `(${client.clientName} ${client.clientVersion}, player ${yt.session.player?.player_id ?? 'none'})`,
     );
+  };
+
+  try {
+    const yt = await initWith(true);
+    logReady(yt, retrievePlayer ? 'full' : 'browse');
     return yt;
   } catch (error) {
-    // YouTube.js falls back to a locally generated session when /sw.js_data
-    // fails on the very first run, and those sessions fail playback later.
-    // Dropping its cache makes the next start retry for real (Kira does this).
-    if (firstRun) indexedDB.deleteDatabase('youtubei.js');
-    trackLog.e(`InnerTube failed to start: ${String(error)}`);
-    throw error;
+    // Stale IndexedDB sessions/player scripts can poison startup; clear cache and retry uncached once.
+    try {
+      indexedDB.deleteDatabase('youtubei.js');
+    } catch {
+      // Ignore environments without IndexedDB.
+    }
+    try {
+      const yt = await initWith(false);
+      logReady(yt, retrievePlayer ? 'uncached' : 'browse-uncached');
+      return yt;
+    } catch (retryError) {
+      if (firstRun) {
+        try {
+          indexedDB.deleteDatabase('youtubei.js');
+        } catch {
+          // Ignore environments without IndexedDB.
+        }
+      }
+      trackLog.e(`InnerTube failed to start: ${String(retryError || error)}`);
+      throw retryError;
+    }
   }
 }

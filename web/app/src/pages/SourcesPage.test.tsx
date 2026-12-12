@@ -238,4 +238,45 @@ describe('SourcesPage & Modals', () => {
     });
     expect(useSources.getState().trackLengthToleranceSec).toBe(8);
   });
+
+  it('toggles backup client fallback and probes SoundCloud and JioSaavn health', async () => {
+    const toggleSpy = vi.spyOn(desktopApi, 'sourcesSetBackupFallback').mockResolvedValue({
+      addons: [],
+      jiosaavnEnabled: false,
+      backupFallbackEnabled: false,
+      trackLengthToleranceSec: 5,
+      webdav: useSources.getState().webdav,
+      smb: useSources.getState().smb,
+    });
+    const probeSpy = vi.spyOn(desktopApi, 'sourcesProbeBackups').mockResolvedValue([
+      { id: 'soundcloud', name: 'SoundCloud', ok: true, detail: 'Reachable', latencyMs: 65 },
+      { id: 'jiosaavn', name: 'JioSaavn', ok: true, detail: 'Reachable', latencyMs: 92 },
+    ]);
+
+    await renderPage();
+
+    const fallbackSwitch = host.querySelector<HTMLInputElement>(
+      'input[aria-label="Auto-fallback when YouTube Music is unavailable"]',
+    )!;
+    expect(fallbackSwitch.checked).toBe(true);
+
+    await act(async () => {
+      fallbackSwitch.click();
+      await Promise.resolve();
+    });
+    expect(toggleSpy).toHaveBeenCalledWith(false);
+    expect(useSources.getState().backupFallbackEnabled).toBe(false);
+
+    const probeBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Test backup clients'),
+    )!;
+    await act(async () => {
+      probeBtn.click();
+      await Promise.resolve();
+    });
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('SoundCloud');
+    expect(host.textContent).toContain('65 ms');
+    expect(host.textContent).toContain('JioSaavn');
+  });
 });

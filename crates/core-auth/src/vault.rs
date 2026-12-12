@@ -68,6 +68,8 @@ pub struct VaultData {
     pub sources_addons: Vec<StoredAddonConfig>,
     #[serde(default)]
     pub sources_jiosaavn_enabled: bool,
+    #[serde(default = "default_true")]
+    pub sources_backup_fallback_enabled: bool,
     #[serde(default)]
     pub sources_track_length_tolerance_sec: Option<u8>,
     #[serde(default)]
@@ -155,6 +157,7 @@ impl Default for VaultData {
             scrobble_primary_artist_only: false,
             sources_addons: Vec::new(),
             sources_jiosaavn_enabled: false,
+            sources_backup_fallback_enabled: true,
             sources_track_length_tolerance_sec: Some(5),
             webdav: None,
             smb: None,

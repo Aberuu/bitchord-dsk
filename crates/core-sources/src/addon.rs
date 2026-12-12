@@ -514,6 +514,7 @@ fn parse_search_json(raw: &str, source_id: &str, source_name: &str) -> Result<Ve
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
             stream_url: None,
+            resolver_url: None,
             headers: HashMap::new(),
             mime_type: obj.get("mimeType").and_then(|v| v.as_str()).map(str::to_string),
             format,

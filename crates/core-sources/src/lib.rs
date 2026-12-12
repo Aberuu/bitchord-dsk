@@ -1,15 +1,18 @@
 pub mod addon;
+pub mod fallback;
 pub mod jiosaavn;
 pub mod model;
 pub mod smb;
+pub mod soundcloud;
 pub mod webdav;
 
 pub use addon::{identify_and_probe, probe_addon, resolve_addon_stream, search_addon};
+pub use fallback::{probe_backup_clients, search_backup_catalog, suggest_backup};
 pub use jiosaavn::{decrypt_media_url, search_songs as search_jiosaavn, select_best_saavn_stream};
 pub use model::{
     addon_has_lossless_capability, codec_from_name, AddonHealthStatus, AddonProbeResult,
-    RemoteTrackItem, ResolvedSourceStream, SmbStatusView, SourceCandidateTrack, SourcesSnapshot,
-    WebDavStatusView,
+    BackupClientHealth, BackupSuggestResult, RemoteTrackItem, ResolvedSourceStream, SmbStatusView,
+    SourceCandidateTrack, SourcesSnapshot, WebDavStatusView,
 };
 
 use anyhow::Result;
@@ -46,6 +49,13 @@ impl SourcesService {
     pub fn set_jiosaavn_enabled(&self, enabled: bool) -> Result<SourcesSnapshot> {
         let next = self.vault.update(|data| {
             data.sources_jiosaavn_enabled = enabled;
+        })?;
+        Ok(snapshot_from_vault(&next))
+    }
+
+    pub fn set_backup_fallback_enabled(&self, enabled: bool) -> Result<SourcesSnapshot> {
+        let next = self.vault.update(|data| {
+            data.sources_backup_fallback_enabled = enabled;
         })?;
         Ok(snapshot_from_vault(&next))
     }
@@ -90,6 +100,9 @@ impl SourcesService {
         if source_id == "jiosaavn" {
             return search_jiosaavn(&self.http, query).await;
         }
+        if source_id == "soundcloud" {
+            return soundcloud::search_tracks(&self.http, query).await;
+        }
         let cfg = self
             .vault
             .snapshot()
@@ -119,6 +132,9 @@ impl SourcesService {
                 bit_depth: candidate.bit_depth,
                 lossless: candidate.lossless,
             });
+        }
+        if candidate.source_id == "soundcloud" {
+            return soundcloud::resolve_stream(&self.http, candidate).await;
         }
         let cfg = self
             .vault
@@ -267,6 +283,38 @@ impl SourcesService {
         Ok((items, Some(cfg)))
     }
 
+    pub async fn suggest_backup(&self, query: &str) -> BackupSuggestResult {
+        let addons = self.vault.snapshot().sources_addons;
+        fallback::suggest_backup(&self.http, &addons, query).await
+    }
+
+    pub async fn search_backup_catalog(&self, query: &str) -> Vec<SourceCandidateTrack> {
+        let addons = self.vault.snapshot().sources_addons;
+        fallback::search_backup_catalog(&self.http, &addons, query).await
+    }
+
+    pub async fn related_backup(
+        &self,
+        source_id: &str,
+        track_id: &str,
+        title: &str,
+        artist: &str,
+    ) -> Vec<SourceCandidateTrack> {
+        let query = format!("{title} {artist}").trim().to_string();
+        if source_id == "soundcloud" {
+            if let Ok(items) = soundcloud::related_tracks(&self.http, track_id, &query).await {
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+        }
+        self.search_backup_catalog(&query).await
+    }
+
+    pub async fn probe_backup_clients(&self) -> Vec<BackupClientHealth> {
+        fallback::probe_backup_clients(&self.http).await
+    }
+
     pub fn smb_config(&self) -> Option<StoredSmbConfig> {
         self.vault.snapshot().smb
     }
@@ -326,6 +374,7 @@ fn snapshot_from_vault(data: &VaultData) -> SourcesSnapshot {
     SourcesSnapshot {
         addons: data.sources_addons.clone(),
         jiosaavn_enabled: data.sources_jiosaavn_enabled,
+        backup_fallback_enabled: data.sources_backup_fallback_enabled,
         track_length_tolerance_sec: data
             .sources_track_length_tolerance_sec
             .unwrap_or(DEFAULT_TOLERANCE_SEC)

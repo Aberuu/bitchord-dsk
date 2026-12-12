@@ -137,10 +137,11 @@ export function useSuggestions(input: string) {
     return () => clearTimeout(timer);
   }, [input]);
   return useQuery({
-    queryKey: ['music', 'suggestions', debounced],
+    queryKey: ['music', 'suggestions', debounced, ready],
     queryFn: () => fetchSuggestions(debounced),
-    enabled: ready && debounced.length > 0,
+    enabled: debounced.length > 0,
     staleTime: STALE,
+    retry: 1,
     placeholderData: (previous) => previous,
   });
 }

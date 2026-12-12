@@ -424,9 +424,23 @@ export interface SmbStatusView {
 export interface SourcesSnapshot {
   addons: AddonConfig[];
   jiosaavnEnabled: boolean;
+  backupFallbackEnabled?: boolean;
   trackLengthToleranceSec: number;
   webdav: WebDavStatusView;
   smb: SmbStatusView;
+}
+
+export interface BackupSuggestResult {
+  queries: string[];
+  items: SourceCandidateTrack[];
+}
+
+export interface BackupClientHealth {
+  id: string;
+  name: string;
+  ok: boolean;
+  detail: string;
+  latencyMs: number;
 }
 
 export interface SourceCandidateTrack {
@@ -440,6 +454,7 @@ export interface SourceCandidateTrack {
   explicit: boolean;
   artworkUrl: string | null;
   streamUrl: string | null;
+  resolverUrl?: string | null;
   headers: Record<string, string>;
   mimeType: string | null;
   format: string | null;
@@ -551,14 +566,26 @@ export function initDesktopBootstrap(): Promise<DesktopBootstrap | null> {
   return bootstrapPromise;
 }
 
-const PROXIED_HOSTS = new Set(['music.youtube.com', 'www.youtube.com', 'youtube.com']);
+const PROXIED_HOSTS = new Set([
+  'music.youtube.com',
+  'www.youtube.com',
+  'youtube.com',
+  'suggestqueries.google.com',
+  'itunes.apple.com',
+]);
 
 export function shouldProxyUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== 'https:') return false;
     if (parsed.pathname.startsWith('/api/jnn/')) return false;
-    return PROXIED_HOSTS.has(parsed.hostname) || parsed.hostname.endsWith('.googlevideo.com');
+    return (
+      PROXIED_HOSTS.has(parsed.hostname) ||
+      parsed.hostname.endsWith('.googlevideo.com') ||
+      parsed.hostname.endsWith('.sndcdn.com') ||
+      parsed.hostname.endsWith('.soundcloud.cloud') ||
+      parsed.hostname.endsWith('.saavncdn.com')
+    );
   } catch {
     return false;
   }
@@ -696,6 +723,15 @@ export const desktopApi = {
   sourcesGetState: () => invoke<SourcesSnapshot>('sources_get_state'),
   sourcesSetAddons: (addons: AddonConfig[]) => invoke<SourcesSnapshot>('sources_set_addons', { addons }),
   sourcesSetJiosaavn: (enabled: boolean) => invoke<SourcesSnapshot>('sources_set_jiosaavn', { enabled }),
+  sourcesSetBackupFallback: (enabled: boolean) =>
+    invoke<SourcesSnapshot>('sources_set_backup_fallback', { enabled }),
+  sourcesSuggestBackup: (query: string) =>
+    invoke<BackupSuggestResult>('sources_suggest_backup', { query }),
+  sourcesSearchBackupCatalog: (query: string) =>
+    invoke<SourceCandidateTrack[]>('sources_search_backup_catalog', { query }),
+  sourcesRelatedBackup: (sourceId: string, trackId: string, title: string, artist: string) =>
+    invoke<SourceCandidateTrack[]>('sources_related_backup', { sourceId, trackId, title, artist }),
+  sourcesProbeBackups: () => invoke<BackupClientHealth[]>('sources_probe_backups'),
   sourcesSetTolerance: (seconds: number) => invoke<SourcesSnapshot>('sources_set_tolerance', { seconds }),
   sourcesIdentifyAddon: (url: string, existingId?: string | null) =>
     invoke<AddonProbeResult>('sources_identify_addon', { url, existingId: existingId ?? null }),

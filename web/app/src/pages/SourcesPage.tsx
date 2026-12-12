@@ -15,7 +15,7 @@ import {
 import { useEffect, useState, type DragEvent } from 'react';
 import { PillRangeSlider } from '@/components/PillRangeSlider';
 import { SubpageHeader } from '@/components/SubpageHeader';
-import type { AddonConfig } from '@/desktop/tauriBridge';
+import { desktopApi, type AddonConfig, type BackupClientHealth } from '@/desktop/tauriBridge';
 import { usePlayer } from '@/state/player';
 import {
   addonHasLosslessCapability,
@@ -57,6 +57,7 @@ function formatAddonSubtitle(addon: AddonConfig, health?: AddonLiveStatus): stri
 export default function SourcesPage() {
   const addons = useSources((s) => s.addons);
   const jiosaavnEnabled = useSources((s) => s.jiosaavnEnabled);
+  const backupFallbackEnabled = useSources((s) => s.backupFallbackEnabled);
   const toleranceSec = useSources((s) => s.trackLengthToleranceSec);
   const webdav = useSources((s) => s.webdav);
   const smb = useSources((s) => s.smb);
@@ -70,6 +71,7 @@ export default function SourcesPage() {
     setAddonQuality,
     reorderAddon,
     setJiosaavnEnabled,
+    setBackupFallbackEnabled,
     setTrackLengthToleranceSec,
     testWebDav,
     disconnectWebDav,
@@ -89,6 +91,24 @@ export default function SourcesPage() {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [webdavTest, setWebdavTest] = useState<{ busy: boolean; ok?: boolean; text?: string }>({ busy: false });
   const [smbTest, setSmbTest] = useState<{ busy: boolean; ok?: boolean; text?: string }>({ busy: false });
+  const [backupProbe, setBackupProbe] = useState<{ busy: boolean; items: BackupClientHealth[]; error?: string }>({
+    busy: false,
+    items: [],
+  });
+
+  const handleProbeBackupClients = async () => {
+    setBackupProbe({ busy: true, items: [] });
+    try {
+      const items = await desktopApi.sourcesProbeBackups();
+      setBackupProbe({ busy: false, items });
+    } catch (err) {
+      setBackupProbe({
+        busy: false,
+        items: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
 
   useEffect(() => {
     void loadFromBackend().then(() => probeAllAddons());
@@ -324,6 +344,63 @@ export default function SourcesPage() {
             No enabled source can provide lossless audio. Add an addon to play lossless files without transcoding.
           </p>
         )}
+
+        {/* BACKUP MUSIC CLIENTS */}
+        <h2 className={settingsUi.sectionHeader}>Backup music clients</h2>
+        <section className={settingsUi.group} aria-label="Backup music clients">
+          <label className="relative flex min-h-[60px] cursor-pointer items-center gap-3 px-4 py-3 hairline-[48px]">
+            <span className={`${settingsUi.iconPlain} ${backupFallbackEnabled ? 'text-primary' : 'text-secondary'}`}>
+              <AudioLines size={19} strokeWidth={1.9} aria-hidden="true" />
+            </span>
+            <span className={settingsUi.rowText}>
+              <span className={`type-title-3 ${backupFallbackEnabled ? 'text-primary' : 'text-secondary'}`}>
+                Auto-fallback when YouTube Music is unavailable
+              </span>
+              <span className={settingsUi.rowDetail}>
+                Automatically switch search, suggestions, playback, and AutoPlay to SoundCloud, JioSaavn, or enabled addons if YouTube refuses or fails
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              aria-label="Auto-fallback when YouTube Music is unavailable"
+              className={settingsUi.switch}
+              checked={backupFallbackEnabled}
+              onChange={(e) => void setBackupFallbackEnabled(e.currentTarget.checked)}
+            />
+          </label>
+          <button
+            type="button"
+            disabled={backupProbe.busy}
+            onClick={() => void handleProbeBackupClients()}
+            className="relative flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-tracklist-hover disabled:opacity-60"
+          >
+            <span className="pl-[40px] type-title-3 text-primary">
+              {backupProbe.busy ? 'Checking backup clients…' : 'Test backup clients'}
+            </span>
+            <span className="flex items-center gap-2 type-callout text-secondary">
+              {backupProbe.busy && <Loader2 size={14} className="animate-spin text-secondary" aria-hidden="true" />}
+              {!backupProbe.busy && backupProbe.error && <span className="text-red">{backupProbe.error}</span>}
+              {!backupProbe.busy && !backupProbe.error && backupProbe.items.length > 0 && (
+                <span>{backupProbe.items.map((c) => `${c.name}: ${c.ok ? 'OK' : 'Offline'}`).join(' · ')}</span>
+              )}
+            </span>
+          </button>
+          {backupProbe.items.length > 0 && (
+            <div className="border-t border-vibrant-divider/60 px-4 py-2.5 pl-[56px] type-callout">
+              {backupProbe.items.map((client) => (
+                <div key={client.id} className="flex items-center justify-between gap-3 py-1">
+                  <span className="text-primary">{client.name}</span>
+                  <span className={client.ok ? 'text-green' : 'text-red'}>
+                    {client.detail} · {client.latencyMs} ms
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+        <p className={settingsUi.footer}>
+          Backup clients stay standby unless YouTube Music fails, stops mid-track, or returns an unavailable stream.
+        </p>
 
         {/* WEBDAV */}
         <h2 className={settingsUi.sectionHeader}>WebDAV</h2>

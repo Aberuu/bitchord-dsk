@@ -1,3 +1,4 @@
+import { backupTrackVideoId } from '@/data/music/backupCatalog';
 import {
   artistNames,
   queries as buildMatchQueries,
@@ -159,25 +160,26 @@ function withOptionalTimeout<T>(promise: Promise<T>, timeoutMs?: number): Promis
 }
 
 /**
- * Walks configured sources in priority order (enabled user Addons, then JioSaavn if opted in)
- * and resolves the first recording matching [track] within the configured tolerance.
- * Returns null when no higher-priority source yields a match, allowing fallback to YouTube Music.
+ * Resolves a pre-picked backup catalog [candidate] into a playable proxy stream.
  */
-export async function resolveReplacementSource(
-  track: Track,
-  opts: ReplacementResolveOptions,
+export async function resolveCandidatePlaybackSource(
+  candidate: SourceCandidateTrack,
 ): Promise<ResolvedPlaybackSource | null> {
   if (!isTauriDesktop()) return null;
-  if (opts.shouldCancel?.()) return null;
-
-  const sources = useSources.getState();
-  if (!sources.loaded) {
-    await sources.loadFromBackend().catch(() => {});
+  try {
+    const payload = await desktopApi.sourcesResolveCandidate(candidate);
+    return { payload, candidate };
+  } catch {
+    return null;
   }
-  if (opts.shouldCancel?.()) return null;
+}
 
-  const { trackLengthToleranceSec } = useSources.getState();
-  const candidateSourceIds = listEligibleSourceIds(opts);
+async function walkSourcesForTrack(
+  track: Track,
+  candidateSourceIds: readonly string[],
+  toleranceSec: number,
+  opts: ReplacementResolveOptions,
+): Promise<ResolvedPlaybackSource | null> {
   if (!candidateSourceIds.length) return null;
 
   const target = buildMatchTargetFromTrack(track);
@@ -205,7 +207,7 @@ export async function resolveReplacementSource(
         }
         if (opts.shouldCancel?.()) return null;
 
-        const best = pickMatchingCandidate(candidates, target, trackLengthToleranceSec);
+        const best = pickMatchingCandidate(candidates, target, toleranceSec);
         if (!best) continue;
 
         try {
@@ -221,6 +223,65 @@ export async function resolveReplacementSource(
   };
 
   return withOptionalTimeout(runWalk(), opts.timeoutMs).catch(() => null);
+}
+
+/**
+ * Walks configured sources in priority order (enabled user Addons, then JioSaavn if opted in)
+ * and resolves the first recording matching [track] within the configured tolerance.
+ * Returns null when no higher-priority source yields a match, allowing fallback to YouTube Music.
+ */
+export async function resolveReplacementSource(
+  track: Track,
+  opts: ReplacementResolveOptions,
+): Promise<ResolvedPlaybackSource | null> {
+  if (!isTauriDesktop()) return null;
+  if (opts.shouldCancel?.()) return null;
+
+  const sources = useSources.getState();
+  if (!sources.loaded) {
+    await sources.loadFromBackend().catch(() => {});
+  }
+  if (opts.shouldCancel?.()) return null;
+
+  const { trackLengthToleranceSec } = useSources.getState();
+  const candidateSourceIds = listEligibleSourceIds(opts);
+  return walkSourcesForTrack(track, candidateSourceIds, trackLengthToleranceSec, opts);
+}
+
+/**
+ * Emergency backup resolver when YouTube Music is unavailable or refuses all clients.
+ * Tries any untried enabled addons followed by built-in SoundCloud and JioSaavn.
+ */
+export async function resolveBackupPlaybackSource(
+  track: Track,
+  opts: ReplacementResolveOptions & { excludeSourceIds?: ReadonlySet<string> },
+): Promise<ResolvedPlaybackSource | null> {
+  if (!isTauriDesktop()) return null;
+  if (opts.shouldCancel?.()) return null;
+
+  const sources = useSources.getState();
+  if (!sources.loaded) {
+    await sources.loadFromBackend().catch(() => {});
+  }
+  const latestSources = useSources.getState();
+  if (!latestSources.backupFallbackEnabled || opts.shouldCancel?.()) return null;
+
+  const skip = opts.excludeSourceIds ?? new Set<string>();
+  const ordered: string[] = [];
+  for (const id of listEligibleSourceIds(opts)) {
+    if (!skip.has(id) && !ordered.includes(id)) ordered.push(id);
+  }
+  for (const builtIn of ['soundcloud', 'jiosaavn']) {
+    if (!skip.has(builtIn) && !ordered.includes(builtIn)) ordered.push(builtIn);
+  }
+
+  // Emergency backup tolerates small radio/intro duration offsets while keeping preview rejection intact.
+  const backupTolerance = Math.max(latestSources.trackLengthToleranceSec, 15);
+  return walkSourcesForTrack(track, ordered, backupTolerance, opts);
+}
+
+export function isBackupTrackId(trackId: string): boolean {
+  return trackId.startsWith('backup:') && backupTrackVideoId !== undefined;
 }
 
 export function extensionForResolvedStream(payload: RegisteredSourceStreamPayload): string | null {

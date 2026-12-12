@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.65.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.65.1%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.66.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.66.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.65.1`
-> **BitChord Desktop v1.65.1 is now available for Windows!**
-> Full native Rust/Tauri 2 playback pipeline (CPAL/WASAPI/ASIO & DSD DoP), Bit-Perfect bypass, 10-band Web Audio EQ, synced lyrics, listening stats & Replay, CastV2/DLNA, external sources (`core-sources`), mobile sync, auto-updater, and deep Windows integration.
+> ### 🎉 Release `v1.66.0`
+> **BitChord Desktop v1.66.0 is now available for Windows!**
+> Full native Rust/Tauri 2 playback pipeline (CPAL/WASAPI/ASIO & DSD DoP), Bit-Perfect bypass, 10-band Web Audio EQ, synced lyrics, listening stats & Replay, CastV2/DLNA, built-in SoundCloud/JioSaavn backup music clients (`core-sources`), mobile sync, auto-updater, and deep Windows integration.
 
 ---
 
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.65.1`)
+## 🚦 Release & Feature Status (`v1.66.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -41,11 +41,11 @@
 | **Windows SMTC Integration**| 🟢 Ready | Hardware media keys, volume overlay, and taskbar thumbnail previews |
 | **Windows DPAPI & Quick Sign-In** | 🟢 Ready | Hardware-backed `CryptProtectData` vault, QR Quick Sign-In (`QuickSignInModal`), and One-Key Session export/import |
 | **Listening Stats & Replay** | 🟢 Ready | SQLite-backed listening tracker, top songs/artists, and Replay cards |
-| **Search & UpNext Queue** | 🟢 Ready | Search options, shortcut quick-select, and dynamic queue timeline |
+| **Search & UpNext Queue** | 🟢 Ready | Resilient instant suggestions, backup search failover, shortcut quick-select, and dynamic queue timeline |
 | **Listen Together & Mobile Sync** | 🟢 Ready | WebSocket party synchronization, clock drift compensation, and mobile playback/stats sync |
 | **Auto-Updater & Version Gate** | 🟢 Ready | Built-in update checker, banner, and version gate (`updater.rs`) |
 | **Cast (CastV2 & DLNA)** | 🟢 Ready | Device discovery, media relay, and CastModal playback controls |
-| **External Sources** | 🟢 Ready | `core-sources` integration for WebDAV, SMB, JioSaavn, and addons |
+| **External & Backup Sources** | 🟢 Ready | `core-sources` integration for SoundCloud (HLS/MP3), JioSaavn, WebDAV, SMB, and addons with auto-fallback |
 | **System Tray Preferences**| 🟢 Ready | Configurable close-to-tray behavior and tray controls |
 | **Offline Downloads** | 🟢 Ready | Local audio caching & metadata tagging (`core-downloads`) |
 
@@ -260,7 +260,13 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.65.1` (Current Release — Minor / `Z` Bump)
+### `v1.66.0` (Current Release — `A` Bump)
+- **Instant Search Suggestions & Fallback:** Decoupled autocomplete from heavy player script initialization, prevented Clear button blur races, added loading/fallback dropdown states (`SearchField`), and wired backup suggestions so typing always shows suggestions even if YouTube Music lags or is down.
+- **Early Auto-Pause & Resume Recovery Fix:** Recovered from all critical mid-stream Shaka errors (not just HTTP 401/403), suppressed false SMTC/MediaSession dual pause signals on Windows, added `AudioContext` state auto-resume, HLS stream support (`hls.js`), and automatic reload in `togglePlay` / `<audio>` error listeners so interrupted tracks never stay stuck unplayable.
+- **Expanded YouTube Client Fallback:** Added mobile/VR fallback clients (`ANDROID_VR`, `IOS`, `ANDROID`) to the YouTube resolver (`resolver.ts`, `proxy.rs`), added bidirectional signed <-> anonymous failover (`engine.ts`), and cleared stale transient client exclusions on retry to resolve `"No YouTube client would play this track"`.
+- **Backup Music Clients (SoundCloud + JioSaavn + Addons):** Added built-in SoundCloud v2 client (`core-sources/src/soundcloud.rs`, `fallback.rs`) with automatic search, suggestions, HLS/MP3 playback, and AutoPlay failover when YouTube Music is unavailable, plus `Auto-fallback when YouTube Music is unavailable` toggle and health check probes in `SourcesPage`.
+
+### `v1.65.1` (Minor / `Z` Bump)
 - **Floating Search Bar Polish:** Updated `SearchPage` so the sticky frosted search pill floats directly over the page backdrop without a dark opaque/blurred bar container behind it (+ `SearchField` test).
 
 ### `v1.65.0` (`A` Bump)
