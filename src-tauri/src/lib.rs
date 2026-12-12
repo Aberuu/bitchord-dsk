@@ -372,8 +372,6 @@ pub fn run() {
             commands::sources_set_addons,
             commands::sources_set_jiosaavn,
             commands::sources_set_backup_fallback,
-            commands::sources_suggest_backup,
-            commands::sources_search_backup_catalog,
             commands::sources_related_backup,
             commands::sources_probe_backups,
             commands::sources_set_tolerance,

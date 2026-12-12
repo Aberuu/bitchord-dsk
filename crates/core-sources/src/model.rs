@@ -210,13 +210,6 @@ fn default_true_flag() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackupSuggestResult {
-    pub queries: Vec<String>,
-    pub items: Vec<SourceCandidateTrack>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BackupClientHealth {
     pub id: String,
     pub name: String,

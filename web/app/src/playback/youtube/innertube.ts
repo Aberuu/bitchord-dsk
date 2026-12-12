@@ -15,7 +15,7 @@ let browseInstance: Promise<Innertube> | null = null;
 let instanceSettled = false;
 
 export function getInnertube(): Promise<Innertube> {
-  instance ??= create(simpleRequestFetch, true)
+  instance ??= create(simpleRequestFetch, true, true)
     .then((yt) => {
       instanceSettled = true;
       return yt;
@@ -28,10 +28,10 @@ export function getInnertube(): Promise<Innertube> {
   return instance;
 }
 
-/** Lightweight Innertube client for suggestions/search without waiting for full player JS. */
+/** Lightweight Innertube client for suggestions without downloading player JS or locking IndexedDB. */
 export function getBrowseInnertube(): Promise<Innertube> {
   if (instance && instanceSettled) return instance;
-  browseInstance ??= create(simpleRequestFetch, false).catch((error: unknown) => {
+  browseInstance ??= create(simpleRequestFetch, false, false).catch((error: unknown) => {
     browseInstance = null;
     throw error;
   });
@@ -46,21 +46,55 @@ export function getBrowseInnertube(): Promise<Innertube> {
  * is told it is signed in rather than given one.
  */
 let signedInstance: Promise<Innertube> | null = null;
+let signedBrowseInstance: Promise<Innertube> | null = null;
+let signedInstanceSettled = false;
 
 export function getSignedInnertube(): Promise<Innertube> {
-  signedInstance ??= create(signedFetch).then(
+  signedInstance ??= create(signedFetch, true, true).then(
     (yt) => {
       // Lifts YouTube.js's "must be signed in" checks (library pages). With
       // no cookie and no OAuth token it adds no credentials of its own.
       yt.session.logged_in = true;
+      signedInstanceSettled = true;
       return yt;
     },
     (error: unknown) => {
       signedInstance = null;
+      signedInstanceSettled = false;
       throw error;
     },
   );
   return signedInstance;
+}
+
+/** Lightweight signed-in Innertube client for search suggestions when authenticated. */
+export function getSignedBrowseInnertube(): Promise<Innertube> {
+  if (signedInstance && signedInstanceSettled) return signedInstance;
+  signedBrowseInstance ??= create(signedFetch, false, false).then(
+    (yt) => {
+      yt.session.logged_in = true;
+      return yt;
+    },
+    (error: unknown) => {
+      signedBrowseInstance = null;
+      throw error;
+    },
+  );
+  return signedBrowseInstance;
+}
+
+/** Lightweight browse client matching the current session identity without blocking on player init. */
+export async function getMusicBrowseClient(): Promise<Innertube> {
+  const auth = await ensureYtAuth().catch(() => null);
+  noteMusicIdentity(auth ? identityOf(auth) : 'anonymous');
+  if (auth?.signedIn) {
+    try {
+      return await getSignedBrowseInnertube();
+    } catch {
+      return getBrowseInnertube();
+    }
+  }
+  return getBrowseInnertube();
 }
 
 /** The instance browse requests should use: signed in when the user is, anonymous otherwise. */
@@ -209,6 +243,7 @@ async function isFirstRun(): Promise<boolean> {
 async function create(
   fetch: typeof globalThis.fetch = simpleRequestFetch,
   retrievePlayer = true,
+  usePersistentCache = retrievePlayer,
 ): Promise<Innertube> {
   const started = performance.now();
   const { Innertube, Platform, UniversalCache } = await import('youtubei.js/web');
@@ -222,7 +257,7 @@ async function create(
     return new Function(`${data.output}\nreturn { ${properties.join(', ')} }`)();
   };
 
-  const firstRun = await isFirstRun();
+  const firstRun = usePersistentCache ? await isFirstRun() : false;
   const initWith = (persistentCache: boolean) =>
     Innertube.create({
       cache: new UniversalCache(persistentCache),
@@ -237,6 +272,12 @@ async function create(
         `(${client.clientName} ${client.clientVersion}, player ${yt.session.player?.player_id ?? 'none'})`,
     );
   };
+
+  if (!usePersistentCache) {
+    const yt = await initWith(false);
+    logReady(yt, retrievePlayer ? 'full-uncached' : 'browse');
+    return yt;
+  }
 
   try {
     const yt = await initWith(true);

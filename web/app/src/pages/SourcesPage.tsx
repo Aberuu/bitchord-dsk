@@ -357,7 +357,7 @@ export default function SourcesPage() {
                 Auto-fallback when YouTube Music is unavailable
               </span>
               <span className={settingsUi.rowDetail}>
-                Automatically switch search, suggestions, playback, and AutoPlay to SoundCloud, JioSaavn, or enabled addons if YouTube refuses or fails
+                Automatically switch playback and AutoPlay to SoundCloud, JioSaavn, or enabled addons when YouTube Music clients do not respond or refuse to play
               </span>
             </span>
             <input

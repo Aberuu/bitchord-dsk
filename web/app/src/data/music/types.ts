@@ -143,8 +143,6 @@ export interface SearchResults {
   albums: MusicItem[];
   playlists: MusicItem[];
   videos: MusicItem[];
-  /** Non-empty when served by backup music clients because YouTube Music was unavailable. */
-  fallbackSources?: string[];
 }
 
 export interface Suggestions {

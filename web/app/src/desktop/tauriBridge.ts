@@ -430,11 +430,6 @@ export interface SourcesSnapshot {
   smb: SmbStatusView;
 }
 
-export interface BackupSuggestResult {
-  queries: string[];
-  items: SourceCandidateTrack[];
-}
-
 export interface BackupClientHealth {
   id: string;
   name: string;
@@ -725,10 +720,6 @@ export const desktopApi = {
   sourcesSetJiosaavn: (enabled: boolean) => invoke<SourcesSnapshot>('sources_set_jiosaavn', { enabled }),
   sourcesSetBackupFallback: (enabled: boolean) =>
     invoke<SourcesSnapshot>('sources_set_backup_fallback', { enabled }),
-  sourcesSuggestBackup: (query: string) =>
-    invoke<BackupSuggestResult>('sources_suggest_backup', { query }),
-  sourcesSearchBackupCatalog: (query: string) =>
-    invoke<SourceCandidateTrack[]>('sources_search_backup_catalog', { query }),
   sourcesRelatedBackup: (sourceId: string, trackId: string, title: string, artist: string) =>
     invoke<SourceCandidateTrack[]>('sources_related_backup', { sourceId, trackId, title, artist }),
   sourcesProbeBackups: () => invoke<BackupClientHealth[]>('sources_probe_backups'),

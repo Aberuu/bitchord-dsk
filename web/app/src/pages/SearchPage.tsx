@@ -107,29 +107,11 @@ function Results({ query }: { query: string }) {
   if (!search.data) return <ResultsSkeleton />;
   const results = search.data;
   const shelves = buildSearchShelves(results);
-  const fallbackSources = results.fallbackSources ?? [];
   if (!results.top.length && !shelves.length) {
     return <EmptyState title="No Results" detail={`Try a new search for something other than “${query}”.`} />;
   }
   return (
     <>
-      {fallbackSources.length > 0 && (
-        <div
-          role="status"
-          className="mx-(--body-gutter) mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-vibrant-divider/80 bg-quinary px-3.5 py-2.5"
-        >
-          <span className="type-callout text-secondary">
-            YouTube Music could not be reached. Showing results from {fallbackSources.join(', ')}.
-          </span>
-          <button
-            type="button"
-            onClick={() => void search.refetch()}
-            className="cursor-pointer rounded-pill bg-quaternary px-3 py-1 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover"
-          >
-            Retry YouTube Music
-          </button>
-        </div>
-      )}
       {results.top.length > 0 && (
         <section aria-label="Top Results">
           <h2 className={sectionTitle}>Top Results</h2>

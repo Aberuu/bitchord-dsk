@@ -2,9 +2,14 @@ import type { YTMusic, YTNodes } from 'youtubei.js/web';
 import { isTauriDesktop } from '@/desktop/tauriBridge';
 import { getBridge } from '@/extension/bridge';
 import type { Candidate } from '@/playback/queue/builder';
-import { getBrowseInnertube, getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
-import { useSources } from '@/state/sources';
-import { buildFallbackSearchResults, fetchBackupSuggestions, searchBackupCatalogItems } from './backupCatalog';
+import {
+  getBrowseInnertube,
+  getInnertube,
+  getMusicBrowseClient,
+  getMusicClient,
+  getSignedInnertube,
+} from '@/playback/youtube/innertube';
+import { fetchGoogleYtSuggestFallback } from './backupCatalog';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
 import { LIBRARY_SECTIONS, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './library';
 import {
@@ -82,10 +87,6 @@ export async function fetchCategories(): Promise<CategoryGroup[]> {
   return mapCategories(response.data);
 }
 
-function isBackupFallbackEnabled(): boolean {
-  return useSources.getState().backupFallbackEnabled;
-}
-
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -101,33 +102,8 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 }
 
 export async function fetchSearch(query: string): Promise<SearchResults> {
-  let ytError: unknown = null;
-  let emptyYtResult: SearchResults | null = null;
-  try {
-    const yt = await withTimeout(getMusicClient(), 6_000, 'YouTube Music client');
-    const result = mapSearch(await withTimeout(yt.music.search(query), 8_000, 'YouTube Music search'));
-    const hasResults =
-      result.top.length > 0 ||
-      result.songs.length > 0 ||
-      result.artists.length > 0 ||
-      result.albums.length > 0 ||
-      result.playlists.length > 0 ||
-      result.videos.length > 0;
-    if (hasResults) return result;
-    emptyYtResult = result;
-  } catch (error) {
-    ytError = error;
-  }
-
-  if (isBackupFallbackEnabled()) {
-    const backup = await searchBackupCatalogItems(query).catch(() => ({ items: [], sources: [] as string[] }));
-    if (backup.items.length > 0) {
-      return buildFallbackSearchResults(backup.items, [], backup.sources);
-    }
-  }
-
-  if (emptyYtResult) return emptyYtResult;
-  throw ytError;
+  const yt = await getMusicClient();
+  return mapSearch(await yt.music.search(query));
 }
 
 /** YouTube Music's Songs shelf for [query]: what an import or a match is chosen from. */
@@ -143,26 +119,29 @@ export async function fetchSuggestions(input: string): Promise<Suggestions> {
   if (!trimmed) return { queries: [], items: [] };
 
   try {
-    // Decouple autocomplete from the ~2MB player JS download so typing never stalls on player init.
-    const yt = await withTimeout(getBrowseInnertube(), 3_500, 'YouTube suggest client');
+    const yt = await withTimeout(getMusicBrowseClient(), 8_000, 'YouTube suggest client');
     const mapped = mapSuggestions(
-      await withTimeout(yt.music.getSearchSuggestions(trimmed), 3_500, 'YouTube suggestions'),
+      await withTimeout(yt.music.getSearchSuggestions(trimmed), 8_000, 'YouTube suggestions'),
     );
     if (mapped.items.length > 0 || mapped.queries.length > 0) {
       return mapped;
     }
   } catch {
-    // Fall through to backup suggestion sources below.
-  }
-
-  if (isBackupFallbackEnabled()) {
-    const backup = await fetchBackupSuggestions(trimmed).catch(() => ({ queries: [], items: [] }));
-    if (backup.items.length > 0 || backup.queries.length > 0) {
-      return backup;
+    // Retry anonymously once before falling back to YouTube query completions.
+    try {
+      const anon = await withTimeout(getBrowseInnertube(), 6_000, 'YouTube anonymous suggest client');
+      const mapped = mapSuggestions(
+        await withTimeout(anon.music.getSearchSuggestions(trimmed), 6_000, 'YouTube suggestions'),
+      );
+      if (mapped.items.length > 0 || mapped.queries.length > 0) {
+        return mapped;
+      }
+    } catch {
+      // Fall back to plain YouTube query completions only (no non-YouTube tracks).
     }
   }
 
-  return { queries: [], items: [] };
+  return fetchGoogleYtSuggestFallback(trimmed);
 }
 
 export async function fetchAlbum(id: string): Promise<AlbumPage> {

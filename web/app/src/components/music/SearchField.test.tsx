@@ -199,7 +199,7 @@ describe('SearchField', () => {
     expect(input?.className).toContain('glass-search-pill');
   });
 
-  it('shows loading status while fetching empty suggestions and fallback Search option when empty', () => {
+  it('keeps dropdown closed when suggestions are empty or still loading', () => {
     suggestOverride.fn = () => ({ data: undefined, isFetching: true });
     act(() => {
       root.render(
@@ -212,9 +212,7 @@ describe('SearchField', () => {
     act(() => {
       input.focus();
     });
-
-    expect(host.querySelector('[role="listbox"] [role="status"]')?.textContent).toContain('Finding suggestions');
-    expect(host.querySelectorAll('[role="listbox"] [role="option"]').length).toBe(0);
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
 
     suggestOverride.fn = () => ({ data: { queries: [], items: [] }, isFetching: false });
     act(() => {
@@ -224,9 +222,7 @@ describe('SearchField', () => {
         </MemoryRouter>,
       );
     });
-    const opts = host.querySelectorAll('[role="listbox"] [role="option"]');
-    expect(opts.length).toBe(1);
-    expect(opts[0]!.textContent).toContain('Search "tarot"');
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
   });
 
   it('prevents mousedown blur on Clear button so refocusing stays uninterrupted', () => {

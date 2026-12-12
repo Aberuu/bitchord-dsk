@@ -1,4 +1,3 @@
-import { backupTrackVideoId } from '@/data/music/backupCatalog';
 import {
   artistNames,
   queries as buildMatchQueries,
@@ -278,10 +277,6 @@ export async function resolveBackupPlaybackSource(
   // Emergency backup tolerates small radio/intro duration offsets while keeping preview rejection intact.
   const backupTolerance = Math.max(latestSources.trackLengthToleranceSec, 15);
   return walkSourcesForTrack(track, ordered, backupTolerance, opts);
-}
-
-export function isBackupTrackId(trackId: string): boolean {
-  return trackId.startsWith('backup:') && backupTrackVideoId !== undefined;
 }
 
 export function extensionForResolvedStream(payload: RegisteredSourceStreamPayload): string | null {

@@ -74,10 +74,6 @@ export default function HomePage() {
     return (
       <>
         <HomeHeader />
-        {recent.length > 0 && <TrackShelf title={RECENT_TITLE} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
-        <div className="mx-(--body-gutter) mb-4 rounded-[10px] border border-vibrant-divider/80 bg-quinary px-3.5 py-2.5 type-callout text-secondary">
-          YouTube Music Home is unavailable right now. Use Search above to stream from backup clients (SoundCloud, JioSaavn, or your addons).
-        </div>
         <LoadError error={home.error} onRetry={() => void home.refetch()} />
       </>
     );

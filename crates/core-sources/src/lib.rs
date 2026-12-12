@@ -7,12 +7,12 @@ pub mod soundcloud;
 pub mod webdav;
 
 pub use addon::{identify_and_probe, probe_addon, resolve_addon_stream, search_addon};
-pub use fallback::{probe_backup_clients, search_backup_catalog, suggest_backup};
+pub use fallback::probe_backup_clients;
 pub use jiosaavn::{decrypt_media_url, search_songs as search_jiosaavn, select_best_saavn_stream};
 pub use model::{
     addon_has_lossless_capability, codec_from_name, AddonHealthStatus, AddonProbeResult,
-    BackupClientHealth, BackupSuggestResult, RemoteTrackItem, ResolvedSourceStream, SmbStatusView,
-    SourceCandidateTrack, SourcesSnapshot, WebDavStatusView,
+    BackupClientHealth, RemoteTrackItem, ResolvedSourceStream, SmbStatusView, SourceCandidateTrack,
+    SourcesSnapshot, WebDavStatusView,
 };
 
 use anyhow::Result;
@@ -283,16 +283,6 @@ impl SourcesService {
         Ok((items, Some(cfg)))
     }
 
-    pub async fn suggest_backup(&self, query: &str) -> BackupSuggestResult {
-        let addons = self.vault.snapshot().sources_addons;
-        fallback::suggest_backup(&self.http, &addons, query).await
-    }
-
-    pub async fn search_backup_catalog(&self, query: &str) -> Vec<SourceCandidateTrack> {
-        let addons = self.vault.snapshot().sources_addons;
-        fallback::search_backup_catalog(&self.http, &addons, query).await
-    }
-
     pub async fn related_backup(
         &self,
         source_id: &str,
@@ -308,7 +298,8 @@ impl SourcesService {
                 }
             }
         }
-        self.search_backup_catalog(&query).await
+        let addons = self.vault.snapshot().sources_addons;
+        fallback::search_backup_catalog(&self.http, &addons, &query).await
     }
 
     pub async fn probe_backup_clients(&self) -> Vec<BackupClientHealth> {
