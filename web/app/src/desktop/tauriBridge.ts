@@ -108,6 +108,27 @@ export interface PairSignInResult {
   persistence: DesktopSessionPersistence;
 }
 
+export interface BitChordAccountSession {
+  userId: string;
+  username: string;
+  email: string;
+  displayName: string;
+  avatarUrl: string | null;
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+}
+
+export interface BitChordAccountSessionView {
+  session: BitChordAccountSession | null;
+  persistence: DesktopSessionPersistence;
+}
+
+export interface DeviceIdentity {
+  deviceId: string;
+  deviceName: string;
+}
+
 export interface DesktopPairingOfferView {
   active: boolean;
   offerId: string | null;
@@ -638,6 +659,17 @@ export const desktopApi = {
     invoke<PairSignInResult>('auth_sign_in_with_qr', { qrUri, keepSignedIn }),
   onSessionMetaChanged: (listener: () => void) =>
     listen<Record<string, unknown>>('auth://session-meta-changed', () => listener()),
+  bitchordAccountGetSession: () =>
+    invoke<BitChordAccountSessionView>('bitchord_account_get_session'),
+  bitchordAccountSaveSession: (session: BitChordAccountSession, keepSignedIn: boolean) =>
+    invoke<BitChordAccountSessionView>('bitchord_account_save_session', { session, keepSignedIn }),
+  bitchordAccountPromoteSession: () =>
+    invoke<BitChordAccountSessionView>('bitchord_account_promote_session'),
+  bitchordAccountClearSession: () =>
+    invoke<BitChordAccountSessionView>('bitchord_account_clear_session'),
+  getDeviceIdentity: () => invoke<DeviceIdentity>('get_device_identity'),
+  onBitChordAccountChanged: (listener: (view: BitChordAccountSessionView) => void) =>
+    listen<BitChordAccountSessionView>('auth://bitchord-account-changed', (ev) => listener(ev.payload)),
   setMinimizeToTray: (enabled: boolean) => invoke<boolean>('set_minimize_to_tray', { enabled }),
   setWindowStartupMode: (mode: WindowStartupMode) =>
     invoke<WindowStartupMode>('set_window_startup_mode', { mode }),

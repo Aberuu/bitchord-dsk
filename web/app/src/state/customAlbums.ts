@@ -4,6 +4,9 @@ import {
   deleteCustomAlbumRecord,
   loadAllCustomAlbums,
   putCustomAlbum,
+  recordCustomAlbumDeleted,
+  replaceAllCustomAlbums,
+  saveDeletedCustomAlbumTombstones,
   type CustomAlbum,
 } from '@/data/customAlbumsDb';
 
@@ -41,6 +44,7 @@ interface CustomAlbumsStore {
   addTrackToAlbum: (albumId: string, track: Track) => Promise<boolean>;
   removeTrackFromAlbum: (albumId: string, videoId: string) => Promise<void>;
   moveTrackInAlbum: (albumId: string, fromIndex: number, direction: -1 | 1) => Promise<void>;
+  replaceAlbumsFromSync: (albums: CustomAlbum[], tombstones: Record<string, number>) => Promise<void>;
 }
 
 let hydrating: Promise<void> | null = null;
@@ -145,6 +149,7 @@ export const useCustomAlbums = create<CustomAlbumsStore>()((set, get) => ({
 
   async deleteAlbum(id) {
     set((s) => ({ albums: s.albums.filter((a) => a.id !== id) }));
+    recordCustomAlbumDeleted(id, Date.now());
     await deleteCustomAlbumRecord(id);
   },
 
@@ -200,5 +205,12 @@ export const useCustomAlbums = create<CustomAlbumsStore>()((set, get) => ({
       albums: s.albums.map((a) => (a.id === albumId ? updated : a)),
     }));
     await putCustomAlbum(updated);
+  },
+
+  async replaceAlbumsFromSync(albums, tombstones) {
+    const sorted = [...albums].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    saveDeletedCustomAlbumTombstones(tombstones);
+    set({ albums: sorted, loaded: true });
+    await replaceAllCustomAlbums(sorted);
   },
 }));

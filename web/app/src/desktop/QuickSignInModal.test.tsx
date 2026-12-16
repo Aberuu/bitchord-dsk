@@ -3,6 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useBitChordAccount } from '@/account/accountStore';
 import { desktopApi, type DesktopSessionMeta } from '@/desktop/tauriBridge';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { ytAuthQueryKey } from '@/extension/useYtAuth';
@@ -59,8 +60,19 @@ describe('QuickSignInModal', () => {
     root = createRoot(host);
     queryClient.clear();
     seedSignedOutState();
+    localStorage.clear();
+    sessionStorage.clear();
+    useBitChordAccount.setState({
+      status: 'signed_out',
+      session: null,
+      persistence: 'signed_out',
+      syncStatus: 'idle',
+      lastSyncedAtMs: null,
+      syncError: null,
+    });
     useUi.setState({
       quickSignInOpen: false,
+      quickSignInInitialView: 'signin',
       quickSignInRemindedThisRun: false,
       mandatoryUpdateLocked: false,
     });
@@ -73,13 +85,155 @@ describe('QuickSignInModal', () => {
     queryClient.clear();
     useUi.setState({
       quickSignInOpen: false,
+      quickSignInInitialView: 'signin',
       quickSignInRemindedThisRun: false,
       mandatoryUpdateLocked: false,
     });
     vi.restoreAllMocks();
   });
 
-  it('auto-opens with 6-Digit Code input boxes (no random code display or 1-Key tokens), submits authSignInWithCode, and honors Keep me signed in checklist', async () => {
+  it('opens on BitChord Account tab by default, supports username/email login, Create Account, and 6-digit OTP password reset', async () => {
+    const loginSpy = vi.spyOn(useBitChordAccount.getState(), 'login').mockResolvedValue({
+      userId: 'usr-1',
+      username: 'aberuu',
+      email: 'aberuu@example.com',
+      displayName: 'Aberuu',
+      avatarUrl: null,
+      accessToken: 'jwt',
+      refreshToken: 'ref',
+      expiresAt: 1_900_000_000,
+    });
+    const resetReqSpy = vi
+      .spyOn(useBitChordAccount.getState(), 'requestPasswordReset')
+      .mockResolvedValue({ ok: true, maskedEmail: 'a***@example.com' });
+
+    const meta: DesktopSessionMeta = {
+      persistence: 'signed_out',
+      source: null,
+      skipSignInPrompt: false,
+    };
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <QuickSignInModal forceDesktop initialSessionMeta={meta} />
+        </QueryClientProvider>,
+      );
+    });
+
+    const dialog = host.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('Sign in to BitChord');
+
+    const idInput = host.querySelector('#bc-signin-id') as HTMLInputElement;
+    const pwInput = host.querySelector('#bc-signin-pw') as HTMLInputElement;
+    expect(idInput).not.toBeNull();
+    expect(pwInput).not.toBeNull();
+
+    // Navigate to Register view and back via Forgot password?
+    const createLink = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Create an account'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      createLink.click();
+    });
+    expect(host.querySelector('#bc-reg-email')).not.toBeNull();
+    expect(host.querySelector('#bc-reg-username')).not.toBeNull();
+
+    const signInLink = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === 'Sign in',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      signInLink.click();
+    });
+
+    const forgotBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Forgot password?'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      forgotBtn.click();
+    });
+
+    const resetIdInput = host.querySelector('#bc-reset-id') as HTMLInputElement;
+    expect(resetIdInput).not.toBeNull();
+    await act(async () => {
+      setControlValue(resetIdInput, 'aberuu');
+      (
+        Array.from(host.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('Send 6-Digit Code'),
+        ) as HTMLButtonElement
+      ).click();
+    });
+    expect(resetReqSpy).toHaveBeenCalledWith('aberuu');
+    expect(host.querySelector('#reset-otp-input')).not.toBeNull();
+
+    // Return to sign in and submit credentials.
+    const changeBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Change email/username'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      changeBtn.click();
+    });
+    const backBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Back to sign in'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      backBtn.click();
+    });
+
+    const nextIdInput = host.querySelector('#bc-signin-id') as HTMLInputElement;
+    const nextPwInput = host.querySelector('#bc-signin-pw') as HTMLInputElement;
+    await act(async () => {
+      setControlValue(nextIdInput, 'aberuu');
+      setControlValue(nextPwInput, 'MySecretPass1');
+    });
+
+    const submitSignInBtn = Array.from(host.querySelectorAll('button')).find(
+      (b) => b.getAttribute('type') === 'submit' && b.textContent?.includes('Sign In'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      submitSignInBtn.click();
+    });
+
+    expect(loginSpy).toHaveBeenCalledWith({
+      identifier: 'aberuu',
+      password: 'MySecretPass1',
+      keepSignedIn: true,
+    });
+    expect(useUi.getState().quickSignInOpen).toBe(false);
+  });
+
+  it('does not auto-prompt on startup when already signed into a BitChord Account', async () => {
+    useBitChordAccount.setState({
+      status: 'signed_in',
+      session: {
+        userId: 'usr-1',
+        username: 'aberuu',
+        email: 'aberuu@example.com',
+        displayName: 'Aberuu',
+        avatarUrl: null,
+        accessToken: 'jwt',
+        refreshToken: 'ref',
+        expiresAt: 1_900_000_000,
+      },
+      persistence: 'persistent',
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <QuickSignInModal
+            forceDesktop
+            initialSessionMeta={{ persistence: 'signed_out', source: null, skipSignInPrompt: false }}
+          />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('switches to 6-Digit Code tab, submits authSignInWithCode, and honors Keep me signed in checklist', async () => {
     const signInCodeSpy = vi.spyOn(desktopApi, 'authSignInWithCode').mockResolvedValue({
       auth: {
         browserSignedIn: true,
@@ -113,30 +267,25 @@ describe('QuickSignInModal', () => {
       );
     });
 
+    const codeTab = Array.from(host.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('6-Digit Code'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      codeTab.click();
+    });
+
     const dialog = host.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    expect(dialog?.textContent).toContain('Sign in to BitChord');
     expect(dialog?.textContent).not.toContain('1-Key Session');
     expect(dialog?.textContent).not.toContain('BC1K-');
-    expect(dialog?.textContent).not.toContain('Copy link');
-    expect(dialog?.querySelectorAll('.ring-key')).toHaveLength(0);
 
     const codeInputs = Array.from(
       host.querySelectorAll('#signin-code-input input[data-slot-index]'),
     ) as HTMLInputElement[];
     expect(codeInputs).toHaveLength(6);
-    expect(codeInputs.every((i) => i.value === '')).toBe(true);
 
     const checkbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    expect(checkbox).not.toBeNull();
-    expect(checkbox.checked).toBe(false);
-
-    const googleBtn = Array.from(host.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Sign in with Google'),
-    ) as HTMLButtonElement;
-    expect(
-      Boolean(googleBtn.compareDocumentPosition(checkbox) & Node.DOCUMENT_POSITION_FOLLOWING),
-    ).toBe(true);
+    expect(checkbox.checked).toBe(true);
 
     await act(async () => {
       setControlValue(codeInputs[0]!, '7');
@@ -145,10 +294,7 @@ describe('QuickSignInModal', () => {
       setControlValue(codeInputs[3]!, '9');
       setControlValue(codeInputs[4]!, 'M');
       setControlValue(codeInputs[5]!, 'P');
-      checkbox.click();
     });
-
-    expect(checkbox.checked).toBe(true);
 
     const submitBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Sign In with Code'),
@@ -207,6 +353,13 @@ describe('QuickSignInModal', () => {
     expect(panel).not.toBeNull();
     expect(panel?.textContent).toContain('Use Camera');
     expect(panel?.textContent).toContain('Choose QR Image');
+
+    const checkbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    if (checkbox.checked) {
+      await act(async () => {
+        checkbox.click();
+      });
+    }
 
     const qrUri =
       'bitchord://pair?v=1&h=192.168.1.42&p=48221&id=offer123&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&c=7K49MP';

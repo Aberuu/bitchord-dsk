@@ -4,7 +4,7 @@ use crate::{shutdown_and_exit, tray, AppState};
 use base64::Engine;
 use core_auth::{
     app_data_dir, current_epoch_ms, DesktopSessionPersistence, StoredAddonConfig,
-    WindowStartupMode, YtAuthState, YtFetchParams,
+    StoredBitChordAccountSession, WindowStartupMode, YtAuthState, YtFetchParams,
 };
 use core_downloads::{DownloadRequest, DownloadedTrack, LocalTrack};
 use core_integrations::{
@@ -381,6 +381,91 @@ pub fn auth_set_skip_sign_in_prompt(
         .map_err(|e| format!("Failed to persist sign-in prompt setting: {e}"))?;
     let _ = app.emit("auth://session-meta-changed", json!({}));
     Ok(build_session_meta(&state))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BitChordAccountSessionView {
+    pub session: Option<StoredBitChordAccountSession>,
+    pub persistence: DesktopSessionPersistence,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceIdentity {
+    pub device_id: String,
+    pub device_name: String,
+}
+
+#[tauri::command]
+pub fn bitchord_account_get_session(state: State<'_, AppState>) -> BitChordAccountSessionView {
+    let (session, persistence) = state.vault.bitchord_account_session();
+    BitChordAccountSessionView {
+        session,
+        persistence,
+    }
+}
+
+#[tauri::command]
+pub fn bitchord_account_save_session(
+    session: StoredBitChordAccountSession,
+    keep_signed_in: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BitChordAccountSessionView, String> {
+    let persistence = state
+        .vault
+        .save_bitchord_account_session(session.clone(), keep_signed_in)
+        .map_err(|e| format!("Failed to save BitChord session: {e}"))?;
+    let view = BitChordAccountSessionView {
+        session: Some(session),
+        persistence,
+    };
+    let _ = app.emit("auth://bitchord-account-changed", &view);
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn bitchord_account_promote_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BitChordAccountSessionView, String> {
+    state
+        .vault
+        .promote_ephemeral_bitchord_account()
+        .map_err(|e| format!("Failed to persist BitChord session: {e}"))?;
+    let (session, persistence) = state.vault.bitchord_account_session();
+    let view = BitChordAccountSessionView {
+        session,
+        persistence,
+    };
+    let _ = app.emit("auth://bitchord-account-changed", &view);
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn bitchord_account_clear_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BitChordAccountSessionView, String> {
+    state
+        .vault
+        .clear_bitchord_account_session()
+        .map_err(|e| format!("Failed to clear BitChord session: {e}"))?;
+    let view = BitChordAccountSessionView {
+        session: None,
+        persistence: DesktopSessionPersistence::SignedOut,
+    };
+    let _ = app.emit("auth://bitchord-account-changed", &view);
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn get_device_identity(state: State<'_, AppState>) -> DeviceIdentity {
+    DeviceIdentity {
+        device_id: ensure_device_id(&state),
+        device_name: desktop_device_name(),
+    }
 }
 
 #[tauri::command]

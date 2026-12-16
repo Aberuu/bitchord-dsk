@@ -62,6 +62,7 @@ pub async fn shutdown_and_exit(app: &AppHandle) {
         state.mobile_sync.stop();
         state.discord.shutdown();
         state.vault.clear_ephemeral_auth();
+        state.vault.clear_ephemeral_bitchord_account();
         state.playback.stop();
     }
     app.exit(0);
@@ -298,6 +299,11 @@ pub fn run() {
             commands::auth_promote_temporary_session,
             commands::auth_sign_in_with_code,
             commands::auth_sign_in_with_qr,
+            commands::bitchord_account_get_session,
+            commands::bitchord_account_save_session,
+            commands::bitchord_account_promote_session,
+            commands::bitchord_account_clear_session,
+            commands::get_device_identity,
             commands::smtc_update_metadata,
             commands::smtc_update_playback,
             commands::scrobble_get_state,

@@ -1,6 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronsUpDown, User } from 'lucide-react';
+import { ArrowUpRight, ChevronsUpDown, RefreshCw, Settings, User } from 'lucide-react';
 import { useCallback, useState } from 'react';
+import { useNavigate } from 'react-router';
+import { useBitChordAccount } from '@/account/accountStore';
+import { syncBitChordCloud } from '@/account/cloudSync';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
 import { useRefreshYtAuth, useSelectChannel, useSetConnected, useYtAuth, ytAuthQueryKey } from '@/extension/useYtAuth';
@@ -28,33 +31,168 @@ function actionPillClass(compact: boolean): string {
     : pill;
 }
 
+function formatSyncTime(ms: number | null): string {
+  if (!ms) return 'Ready to sync';
+  try {
+    return `Synced ${new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  } catch {
+    return 'Synced';
+  }
+}
+
 export function AccountButton({ compact = false }: { compact?: boolean }) {
   const status = useYtAuth();
+  const bcAccount = useBitChordAccount();
   const select = useSelectChannel();
   const connect = useSetConnected();
   const refresh = useRefreshYtAuth();
+  const navigate = useNavigate();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const close = useCallback(() => setAnchor(null), []);
   const desktop = isTauriDesktop();
   const qc = useQueryClient();
-  const openQuickSignIn = useUi((s) => s.setQuickSignInOpen);
+  const openQuickSignIn = useUi((s) => s.openQuickSignIn);
   const sessionMeta = useQuery({
     queryKey: ['desktop', 'session-meta'],
     queryFn: () => desktopApi.authGetSessionMeta(),
     enabled: desktop,
     staleTime: 10_000,
   });
-  const isTemporary = desktop && sessionMeta.data?.persistence === 'temporary';
 
-  if (status.state !== 'ready') return null;
-  const { auth } = status;
+  if (bcAccount.status === 'loading' && status.state === 'checking') {
+    return null;
+  }
+
+  const bcSignedIn = bcAccount.status === 'signed_in' && bcAccount.session !== null;
+  const ytReady = status.state === 'ready' ? status.auth : null;
+
+  // Primary BitChord Account button + menu (works standalone without Google/YouTube Music).
+  if (bcSignedIn && bcAccount.session) {
+    const profile = bcAccount.session;
+    const displayName = profile.displayName || profile.username;
+    const isTemp = bcAccount.persistence === 'temporary';
+
+    return (
+      <>
+        <button
+          type="button"
+          className={`flex w-full min-w-0 items-center gap-2 rounded-nav px-1 py-1.5 text-start type-body-reduced text-primary hover:bg-quinary aria-expanded:bg-quinary${compact ? ' sm:mx-auto sm:size-10 sm:justify-center sm:gap-0 sm:px-0 sm:py-0' : ''}`}
+          aria-haspopup="menu"
+          aria-expanded={anchor !== null}
+          aria-label={compact ? `${displayName} account` : undefined}
+          title={compact ? `${displayName} (@${profile.username})` : undefined}
+          onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
+        >
+          <Avatar src={profile.avatarUrl} name={displayName} size={24} />
+          <span className={compact ? 'min-w-0 flex-1 truncate sm:sr-only' : 'min-w-0 flex-1 truncate'}>
+            {displayName}
+          </span>
+          {isTemp && (
+            <span
+              className={
+                compact
+                  ? 'hidden rounded-pill border border-(--labelDivider) bg-quinary px-1.5 py-0.5 text-[10px] font-semibold text-secondary sm:inline-flex'
+                  : 'rounded-pill border border-(--labelDivider) bg-quinary px-1.5 py-0.5 text-[10px] font-semibold text-secondary'
+              }
+            >
+              Temporary
+            </span>
+          )}
+          <ChevronsUpDown
+            size={14}
+            strokeWidth={2}
+            className={compact ? 'flex-none text-secondary sm:hidden' : 'flex-none text-secondary'}
+            aria-hidden="true"
+          />
+        </button>
+        {anchor && (
+          <Menu anchor={anchor} placement="above-start" onClose={close} label="BitChord Account">
+            <MenuHeader>{`@${profile.username} · ${profile.email}`}</MenuHeader>
+            <MenuItem
+              icon={<RefreshCw size={14} aria-hidden="true" />}
+              trailing={
+                bcAccount.syncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : bcAccount.syncStatus === 'error'
+                    ? 'Retry'
+                    : formatSyncTime(bcAccount.lastSyncedAtMs)
+              }
+              onSelect={() => {
+                close();
+                void syncBitChordCloud();
+              }}
+            >
+              Cloud Sync
+            </MenuItem>
+            <MenuItem
+              icon={<Settings size={14} aria-hidden="true" />}
+              onSelect={() => {
+                close();
+                navigate('/settings/integrations');
+              }}
+            >
+              Account &amp; Sync Settings
+            </MenuItem>
+
+            {ytReady?.signedIn && ytReady.active && (
+              <>
+                <MenuSeparator />
+                {ytReady.accounts.map((account) => (
+                  <div key={account.authUser} role="group" aria-label={account.email ?? account.name}>
+                    <MenuHeader>{`YouTube: ${account.email ?? account.name}`}</MenuHeader>
+                    {account.channels.map((channel) => (
+                      <MenuItem
+                        key={channel.id}
+                        checked={channel.id === ytReady.active?.id}
+                        icon={<Avatar src={channel.avatarUrl} name={channel.name} size={20} />}
+                        trailing={channel.brand ? 'Brand' : undefined}
+                        onSelect={() => {
+                          close();
+                          if (channel.id !== ytReady.active?.id) select.mutate(channel.id);
+                        }}
+                      >
+                        {channel.name}
+                      </MenuItem>
+                    ))}
+                  </div>
+                ))}
+              </>
+            )}
+
+            <MenuSeparator />
+            {isTemp && (
+              <MenuItem
+                onSelect={() => {
+                  close();
+                  void bcAccount.promoteSession();
+                }}
+              >
+                Keep me signed in (Save to PC)
+              </MenuItem>
+            )}
+            <MenuItem
+              destructive
+              onSelect={() => {
+                close();
+                void bcAccount.signOut();
+              }}
+            >
+              Sign Out
+            </MenuItem>
+          </Menu>
+        )}
+      </>
+    );
+  }
+
+  // Fallback for YouTube-only sessions (no BitChord Account yet) + Signed-Out Sign In button.
+  const isYtTemporary = desktop && sessionMeta.data?.persistence === 'temporary';
 
   const openSignIn = () => {
-    if (desktop) openQuickSignIn(true);
-    else window.open(SIGN_IN_URL, '_blank', 'noreferrer');
+    openQuickSignIn('signin');
   };
 
-  if (!auth.browserSignedIn) {
+  if (!ytReady || !ytReady.browserSignedIn) {
     return (
       <button
         type="button"
@@ -68,7 +206,7 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
       </button>
     );
   }
-  if (!auth.connected) {
+  if (!ytReady.connected) {
     return (
       <button
         type="button"
@@ -83,14 +221,14 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
       </button>
     );
   }
-  if (!auth.active) {
+  if (!ytReady.active) {
     const label = refresh.isPending ? 'Reading account…' : 'Sign In Again';
     return (
       <button
         type="button"
         className={actionPillClass(compact)}
         aria-label={label}
-        title={auth.problem ?? (compact ? label : undefined)}
+        title={ytReady.problem ?? (compact ? label : undefined)}
         onClick={() => (desktop ? openSignIn() : refresh.mutate())}
         disabled={refresh.isPending}
       >
@@ -100,8 +238,8 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
     );
   }
 
-  const active = auth.active;
-  const multiple = auth.accounts.flatMap((a) => a.channels).length > 1;
+  const active = ytReady.active;
+  const multiple = ytReady.accounts.flatMap((a) => a.channels).length > 1;
 
   return (
     <>
@@ -116,7 +254,7 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
       >
         <Avatar src={active.avatarUrl} name={active.name} size={24} />
         <span className={compact ? 'min-w-0 flex-1 truncate sm:sr-only' : 'min-w-0 flex-1 truncate'}>{active.name}</span>
-        {isTemporary && (
+        {isYtTemporary && (
           <span
             className={
               compact
@@ -138,7 +276,16 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
       </button>
       {anchor && (
         <Menu anchor={anchor} placement="above-start" onClose={close} label="Account">
-          {auth.accounts.map((account) => (
+          <MenuItem
+            onSelect={() => {
+              close();
+              openSignIn();
+            }}
+          >
+            Sign in to BitChord Account
+          </MenuItem>
+          <MenuSeparator />
+          {ytReady.accounts.map((account) => (
             <div key={account.authUser} role="group" aria-label={account.email ?? account.name}>
               <MenuHeader>{account.email ?? account.name}</MenuHeader>
               {account.channels.map((channel) => (
@@ -158,7 +305,7 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
             </div>
           ))}
           <MenuSeparator />
-          {isTemporary && (
+          {isYtTemporary && (
             <MenuItem
               onSelect={() => {
                 close();
@@ -174,7 +321,8 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
           <MenuItem
             onSelect={() => {
               close();
-              openSignIn();
+              if (desktop) openSignIn();
+              else window.open(SIGN_IN_URL, '_blank', 'noreferrer');
             }}
             trailing={<ArrowUpRight size={13} aria-hidden="true" />}
           >

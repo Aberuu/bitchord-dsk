@@ -9,25 +9,37 @@ import {
 export const PAIRING_CODE_LENGTH = 6;
 const PAIRING_CODE_GROUP_SIZE = 3;
 
-/** Keep only uppercase ASCII letters and digits, capped to 6 pairing characters. */
-export function sanitizePairingCode(raw: string | null | undefined): string {
-  return (raw ?? '')
-    .replace(/[^a-z0-9]/gi, '')
-    .toUpperCase()
-    .slice(0, PAIRING_CODE_LENGTH);
+export type PairingCodeMode = 'alphanumeric' | 'numeric';
+
+/** Keep only allowed pairing/OTP characters capped to 6 characters. */
+export function sanitizePairingCode(
+  raw: string | null | undefined,
+  mode: PairingCodeMode = 'alphanumeric',
+): string {
+  const cleaned =
+    mode === 'numeric'
+      ? (raw ?? '').replace(/[^0-9]/g, '')
+      : (raw ?? '').replace(/[^a-z0-9]/gi, '').toUpperCase();
+  return cleaned.slice(0, PAIRING_CODE_LENGTH);
 }
 
-/** Extract a 6-character pairing code from raw text, formatted `XXX-XXX` strings, or quick-login URLs. */
-export function extractPairingCodeInput(raw: string | null | undefined): string {
+/** Extract a 6-character pairing/OTP code from raw text, formatted `XXX-XXX` strings, or URLs. */
+export function extractPairingCodeInput(
+  raw: string | null | undefined,
+  mode: PairingCodeMode = 'alphanumeric',
+): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
   const queryMatch = /[?&](?:code|c)=([a-z0-9-]+)/i.exec(trimmed);
-  return sanitizePairingCode(queryMatch?.[1] ?? trimmed);
+  return sanitizePairingCode(queryMatch?.[1] ?? trimmed, mode);
 }
 
-/** Format a 6-character pairing code with a `-` after the first 3 characters. */
-export function formatPairingCode(raw: string | null | undefined): string {
-  const clean = sanitizePairingCode(raw);
+/** Format a 6-character pairing/OTP code with a `-` after the first 3 characters. */
+export function formatPairingCode(
+  raw: string | null | undefined,
+  mode: PairingCodeMode = 'alphanumeric',
+): string {
+  const clean = sanitizePairingCode(raw, mode);
   if (clean.length <= PAIRING_CODE_GROUP_SIZE) return clean;
   return `${clean.slice(0, PAIRING_CODE_GROUP_SIZE)}-${clean.slice(PAIRING_CODE_GROUP_SIZE)}`;
 }
@@ -48,12 +60,14 @@ function replaceChangedSlotChar(previousChar: string, rawTyped: string): string 
 }
 
 interface PairingCodeBoxesProps {
-  /** Current code string (accepts `SHD-7J6`, `SHD7J6`, or partial input). */
+  /** Current code string (accepts `SHD-7J6`, `123456`, or partial input). */
   value: string | null | undefined;
   /** Called with formatted code whenever interactive input changes. */
   onChange?: (nextFormattedCode: string) => void;
   /** Optional callback receiving the untouched pasted clipboard text. */
   onPasteRaw?: (rawClipboardText: string) => void;
+  /** Allowed character set: alphanumeric pairing codes or numeric email OTPs. */
+  mode?: PairingCodeMode;
   /** Render non-editable display boxes instead of interactive `<input>` cells. */
   readOnly?: boolean;
   /** Disable all interactive inputs. */
@@ -86,13 +100,14 @@ export function PairingCodeBoxes({
   value,
   onChange,
   onPasteRaw,
+  mode = 'alphanumeric',
   readOnly = false,
   disabled = false,
   groupId,
   ariaLabel,
   className = '',
 }: PairingCodeBoxesProps) {
-  const externalCompact = sanitizePairingCode(value);
+  const externalCompact = sanitizePairingCode(value, mode);
   const [slots, setSlots] = useState<string[]>(() => slotsFromCompact(externalCompact));
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
@@ -105,7 +120,7 @@ export function PairingCodeBoxes({
 
   const commitSlots = (nextSlots: string[]) => {
     setSlots(nextSlots);
-    onChange?.(formatPairingCode(nextSlots.join('')));
+    onChange?.(formatPairingCode(nextSlots.join(''), mode));
   };
 
   const focusSlot = (targetIndex: number) => {
@@ -132,7 +147,7 @@ export function PairingCodeBoxes({
   };
 
   const handleInputChange = (index: number, rawInput: string) => {
-    const clean = sanitizePairingCode(rawInput);
+    const clean = sanitizePairingCode(rawInput, mode);
     if (!clean) {
       const next = [...slots];
       next[index] = '';
@@ -208,13 +223,13 @@ export function PairingCodeBoxes({
     ev.preventDefault();
     const rawClipboard = ev.clipboardData.getData('text');
     onPasteRaw?.(rawClipboard);
-    const extracted = extractPairingCodeInput(rawClipboard);
+    const extracted = extractPairingCodeInput(rawClipboard, mode);
     applyChunk(index, extracted);
   };
 
   if (readOnly) {
     const hasCode = externalCompact.length > 0;
-    const formatted = formatPairingCode(value);
+    const formatted = formatPairingCode(value, mode);
     const displaySlots = slotsFromCompact(externalCompact);
     const groupLabel = ariaLabel ?? (hasCode ? `Pairing code ${formatted}` : 'Pairing code unavailable');
 
@@ -264,11 +279,11 @@ export function PairingCodeBoxes({
               inputRefs.current[index] = el;
             }}
             type="text"
-            inputMode="text"
+            inputMode={mode === 'numeric' ? 'numeric' : 'text'}
             autoComplete={index === 0 ? 'one-time-code' : 'off'}
-            autoCapitalize="characters"
+            autoCapitalize={mode === 'numeric' ? 'off' : 'characters'}
             spellCheck={false}
-            aria-label={`Character ${index + 1} of ${PAIRING_CODE_LENGTH}`}
+            aria-label={`${mode === 'numeric' ? 'Digit' : 'Character'} ${index + 1} of ${PAIRING_CODE_LENGTH}`}
             data-slot-index={index}
             value={char}
             disabled={disabled}

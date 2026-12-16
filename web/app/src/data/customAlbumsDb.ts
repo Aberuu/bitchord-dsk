@@ -19,6 +19,7 @@ interface CustomAlbumsSchema extends DBSchema {
 
 const DB_NAME = 'bitchord-custom-albums';
 const LOCAL_FALLBACK_KEY = 'bitchord:custom-albums:v1';
+const DELETED_TOMBSTONES_KEY = 'bitchord:custom-albums-deleted:v1';
 
 let dbPromise: Promise<IDBPDatabase<CustomAlbumsSchema>> | null = null;
 
@@ -96,6 +97,58 @@ export async function deleteCustomAlbumRecord(id: string): Promise<void> {
     await (await getDb()).delete('albums', id);
   } catch {
     writeLocalFallback(readLocalFallback().filter((a) => a.id !== id));
+  }
+}
+
+export function loadDeletedCustomAlbumTombstones(): Record<string, number> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(DELETED_TOMBSTONES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === 'number' && Number.isFinite(val)) out[key] = val;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveDeletedCustomAlbumTombstones(tombstones: Record<string, number>): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DELETED_TOMBSTONES_KEY, JSON.stringify(tombstones));
+    }
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+}
+
+export function recordCustomAlbumDeleted(id: string, deletedAtMs = Date.now()): void {
+  const existing = loadDeletedCustomAlbumTombstones();
+  existing[id] = Math.max(existing[id] ?? 0, deletedAtMs);
+  saveDeletedCustomAlbumTombstones(existing);
+}
+
+export async function replaceAllCustomAlbums(albums: CustomAlbum[]): Promise<void> {
+  const sorted = [...albums].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  if (!canUseIndexedDb()) {
+    writeLocalFallback(sorted);
+    return;
+  }
+  try {
+    const db = await getDb();
+    const tx = db.transaction('albums', 'readwrite');
+    await tx.store.clear();
+    for (const album of sorted) {
+      await tx.store.put(album);
+    }
+    await tx.done;
+  } catch {
+    writeLocalFallback(sorted);
   }
 }
 

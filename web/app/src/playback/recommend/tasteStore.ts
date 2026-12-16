@@ -78,6 +78,12 @@ const MAX_SPOTIFY_ARTISTS = 250;
 const IGNORED_ARTISTS = new Set(['unknown', 'unknown artist', 'various artists', 'va']);
 
 let memoryFallback: TasteState | null = null;
+const tasteListeners = new Set<() => void>();
+
+export function subscribeTasteChanges(listener: () => void): () => void {
+  tasteListeners.add(listener);
+  return () => tasteListeners.delete(listener);
+}
 
 function emptyHours(): Record<TimeBucket, number> {
   return { morning: 0, afternoon: 0, evening: 0, night: 0 };
@@ -169,7 +175,7 @@ function pruneRecordByScore<T>(
   return kept;
 }
 
-function saveState(state: TasteState): void {
+function saveState(state: TasteState, notify = true): void {
   state.tracks = pruneRecordByScore(
     state.tracks,
     MAX_TRACKS,
@@ -201,6 +207,9 @@ function saveState(state: TasteState): void {
     }
   } catch {
     // Storage quota or restricted webview still preserves in-session taste state.
+  }
+  if (notify) {
+    tasteListeners.forEach((listener) => listener());
   }
 }
 
@@ -436,5 +445,11 @@ export const tasteStore = {
 
   resetFeedback(): void {
     saveState(emptyState());
+  },
+
+  importState(next: unknown, opts?: { notify?: boolean }): TasteState {
+    const sanitized = sanitizeState(next);
+    saveState(sanitized, opts?.notify ?? false);
+    return sanitized;
   },
 };

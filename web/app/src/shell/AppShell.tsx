@@ -1,4 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useBitChordCloudSync } from '@/account/cloudSync';
+import { lazy, Suspense, useCallback } from 'react';
 import { Outlet } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
@@ -42,6 +44,7 @@ const FullScreenPlayer = lazy(() => import('./FullScreenPlayer').then((m) => ({ 
 export const LAST_ROUTE_KEY = 'bitchord:last-route';
 
 export function AppShell() {
+  useBitChordCloudSync();
   useKeyboardShortcuts();
   useDiscordPresence();
   useDesktopIntegrations();

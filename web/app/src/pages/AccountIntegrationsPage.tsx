@@ -1,7 +1,10 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ChevronRight, Radio } from 'lucide-react';
-import { useState, type ComponentType, type ReactNode } from 'react';
+import { ChevronRight, Cloud, Radio, RefreshCw, UserRound } from 'lucide-react';
+import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { SiApplemusic, SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/si';
+import { useBitChordAccount } from '@/account/accountStore';
+import { syncBitChordCloud } from '@/account/cloudSync';
+import { MIN_PASSWORD_LEN } from '@/account/supabaseClient';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { SubpageHeader } from '@/components/SubpageHeader';
 import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
@@ -205,6 +208,302 @@ function ScrobblingSection() {
   );
 }
 
+function BitChordAccountSection() {
+  const status = useBitChordAccount((s) => s.status);
+  const session = useBitChordAccount((s) => s.session);
+  const persistence = useBitChordAccount((s) => s.persistence);
+  const syncStatus = useBitChordAccount((s) => s.syncStatus);
+  const lastSyncedAtMs = useBitChordAccount((s) => s.lastSyncedAtMs);
+  const syncError = useBitChordAccount((s) => s.syncError);
+  const updateDisplayName = useBitChordAccount((s) => s.updateDisplayName);
+  const changePassword = useBitChordAccount((s) => s.changePassword);
+  const promoteSession = useBitChordAccount((s) => s.promoteSession);
+  const signOut = useBitChordAccount((s) => s.signOut);
+  const openQuickSignIn = useUi((s) => s.openQuickSignIn);
+
+  const [displayNameDraft, setDisplayNameDraft] = useState(session?.displayName ?? '');
+  const [savingName, setSavingName] = useState(false);
+  const [nameFeedback, setNameFeedback] = useState<string | null>(null);
+
+  const [passwordFormOpen, setPasswordFormOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDisplayNameDraft(session?.displayName ?? '');
+  }, [session?.displayName]);
+
+  if (status === 'signed_in' && session) {
+    const syncLabel =
+      syncStatus === 'syncing'
+        ? 'Syncing cloud data...'
+        : syncStatus === 'error'
+          ? syncError || 'Sync failed'
+          : lastSyncedAtMs
+            ? `Last synced ${new Date(lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+            : 'Ready to sync';
+
+    return (
+      <>
+        <h2 className={settingsUi.sectionHeader}>BitChord Account</h2>
+        <section className={settingsUi.group}>
+          <div className="relative flex flex-col gap-3 px-4 py-3 type-title-3 hairline-[56px] sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3.5">
+              <Glyph Icon={UserRound} color="#d60017" />
+              <span className={settingsUi.rowText}>
+                <span className="truncate font-semibold text-primary">
+                  {session.displayName || session.username}
+                </span>
+                <span className={settingsUi.rowDetail}>
+                  @{session.username} · {session.email}
+                  {persistence === 'temporary' ? ' · Temporary session' : ''}
+                </span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 sm:flex-none sm:justify-end">
+              {persistence === 'temporary' && (
+                <button
+                  type="button"
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover sm:min-h-[34px] sm:px-3.5"
+                  onClick={() => void promoteSession()}
+                >
+                  Save to PC
+                </button>
+              )}
+              <button
+                type="button"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover sm:min-h-[34px] sm:px-3.5"
+                onClick={() => void signOut()}
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+
+          <form
+            className="relative flex flex-wrap items-end justify-between gap-2.5 px-4 py-3 hairline-[16px]"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              setNameFeedback(null);
+              setSavingName(true);
+              void updateDisplayName(displayNameDraft)
+                .then(() => setNameFeedback('Display name updated.'))
+                .catch((err) => setNameFeedback(err instanceof Error ? err.message : 'Update failed.'))
+                .finally(() => setSavingName(false));
+            }}
+          >
+            <label className="flex min-w-[200px] flex-1 flex-col gap-1">
+              <span className="type-callout text-secondary">Display Name</span>
+              <input
+                type="text"
+                value={displayNameDraft}
+                disabled={savingName}
+                onChange={(ev) => {
+                  setDisplayNameDraft(ev.currentTarget.value);
+                  setNameFeedback(null);
+                }}
+                placeholder="Your display name"
+                className="min-h-[38px] rounded-[10px] border-0 bg-quaternary px-3 py-1.5 type-body text-primary"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={
+                savingName ||
+                !displayNameDraft.trim() ||
+                displayNameDraft.trim() === (session.displayName || session.username)
+              }
+              className="min-h-[38px] rounded-pill bg-quaternary px-3.5 py-1.5 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-45"
+            >
+              {savingName ? 'Saving...' : 'Save Name'}
+            </button>
+            {nameFeedback && (
+              <p className="w-full type-caption-1 text-secondary">{nameFeedback}</p>
+            )}
+          </form>
+
+          <div className="relative flex flex-col gap-3 px-4 py-3 type-title-3 hairline-[56px] sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3.5">
+              <Glyph Icon={Cloud} color="#007aff" />
+              <span className={settingsUi.rowText}>
+                <span>Cloud Sync</span>
+                <span className={settingsUi.rowDetail}>
+                  Albums, listening history, Smart AutoPlay taste, and portable settings.
+                </span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 type-body-reduced text-secondary sm:flex-none sm:justify-end">
+              <span className={syncStatus === 'error' ? 'text-red' : undefined}>{syncLabel}</span>
+              <button
+                type="button"
+                disabled={syncStatus === 'syncing'}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-50 sm:min-h-[34px] sm:px-3.5"
+                onClick={() => void syncBitChordCloud()}
+              >
+                <RefreshCw
+                  size={13}
+                  className={syncStatus === 'syncing' ? 'animate-spin' : undefined}
+                  aria-hidden="true"
+                />
+                <span>Sync Now</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="relative flex flex-col gap-3 px-4 py-3 type-title-3 hairline-[16px] sm:flex-row sm:items-center sm:justify-between">
+            <span className={settingsUi.rowText}>
+              <span>Password</span>
+              <span className={settingsUi.rowDetail}>
+                Update your BitChord password or recover via 6-digit email OTP when signed out.
+              </span>
+            </span>
+            <button
+              type="button"
+              className="inline-flex min-h-[44px] self-start items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover sm:min-h-[34px] sm:self-auto sm:px-3.5"
+              onClick={() => {
+                setPasswordFormOpen((open) => !open);
+                setPasswordError(null);
+                setPasswordFeedback(null);
+              }}
+            >
+              {passwordFormOpen ? 'Cancel' : 'Change Password'}
+            </button>
+          </div>
+
+          {passwordFormOpen && (
+            <form
+              className="relative flex flex-col gap-2.5 px-4 py-3 hairline-[16px]"
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                setPasswordError(null);
+                setPasswordFeedback(null);
+                if (!currentPassword) {
+                  setPasswordError('Enter your current password.');
+                  return;
+                }
+                if (newPassword.length < MIN_PASSWORD_LEN) {
+                  setPasswordError(`New password must be at least ${MIN_PASSWORD_LEN} characters.`);
+                  return;
+                }
+                if (newPassword !== confirmNewPassword) {
+                  setPasswordError('New passwords do not match.');
+                  return;
+                }
+                setSavingPassword(true);
+                void changePassword(currentPassword, newPassword)
+                  .then(() => {
+                    setCurrentPassword('');
+                    setNewPassword('');
+                    setConfirmNewPassword('');
+                    setPasswordFormOpen(false);
+                    setPasswordFeedback('Password updated.');
+                  })
+                  .catch((err) => {
+                    setPasswordError(err instanceof Error ? err.message : 'Password update failed.');
+                  })
+                  .finally(() => setSavingPassword(false));
+              }}
+            >
+              <label className="flex flex-col gap-1">
+                <span className="type-callout text-secondary">Current Password</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  disabled={savingPassword}
+                  onChange={(ev) => setCurrentPassword(ev.currentTarget.value)}
+                  placeholder="Enter current password"
+                  className="min-h-[38px] rounded-[10px] border-0 bg-quaternary px-3 py-1.5 type-body text-primary"
+                />
+              </label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="flex flex-col gap-1">
+                  <span className="type-callout text-secondary">New Password</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    disabled={savingPassword}
+                    onChange={(ev) => setNewPassword(ev.currentTarget.value)}
+                    placeholder={`At least ${MIN_PASSWORD_LEN} characters`}
+                    className="min-h-[38px] rounded-[10px] border-0 bg-quaternary px-3 py-1.5 type-body text-primary"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="type-callout text-secondary">Confirm New Password</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmNewPassword}
+                    disabled={savingPassword}
+                    onChange={(ev) => setConfirmNewPassword(ev.currentTarget.value)}
+                    placeholder="Re-enter new password"
+                    className="min-h-[38px] rounded-[10px] border-0 bg-quaternary px-3 py-1.5 type-body text-primary"
+                  />
+                </label>
+              </div>
+              {passwordError && (
+                <p role="alert" className="type-callout text-red">
+                  {passwordError}
+                </p>
+              )}
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="min-h-[38px] rounded-pill bg-key-bg px-4 py-1.5 type-callout-emphasized text-white disabled:opacity-55"
+                >
+                  {savingPassword ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+        {passwordFeedback && <p className={settingsUi.footer}>{passwordFeedback}</p>}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <h2 className={settingsUi.sectionHeader}>BitChord Account</h2>
+      <section className={settingsUi.group}>
+        <div className="relative flex flex-col gap-3 px-4 py-3.5 type-title-3 hairline-[16px] sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-start gap-3.5 sm:items-center">
+            <Glyph Icon={UserRound} color="#d60017" />
+            <span className={settingsUi.rowText}>
+              <span>Not signed in</span>
+              <span className={settingsUi.rowDetail}>
+                Sign in with username or email to sync albums, listening stats, Smart AutoPlay, and settings.
+              </span>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-[40px] sm:flex-none sm:justify-end sm:pl-0">
+            <button
+              type="button"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover sm:min-h-[34px] sm:px-3.5"
+              onClick={() => openQuickSignIn('signin')}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-key-bg px-4 type-callout-emphasized text-white transition-opacity hover:opacity-90 sm:min-h-[34px] sm:px-3.5"
+              onClick={() => openQuickSignIn('register')}
+            >
+              Create Account
+            </button>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
 export default function AccountIntegrationsPage() {
   const previewPairing =
     typeof window !== 'undefined' &&
@@ -231,6 +530,8 @@ export default function AccountIntegrationsPage() {
     <div className={settingsUi.centered}>
       <SubpageHeader title="Account & Integrations" backTo="/settings" />
       <div className={settingsUi.body}>
+        <BitChordAccountSection />
+
         <h2 className={settingsUi.sectionHeader}>Connected Services</h2>
         <section className={settingsUi.group}>
           <div className={settingsUi.integration}>

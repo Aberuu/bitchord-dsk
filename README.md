@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.66.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.66.1%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.70.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.70.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.66.1`
-> **BitChord Desktop v1.66.1 is now available for Windows!**
-> Full native Rust/Tauri 2 playback pipeline (CPAL/WASAPI/ASIO & DSD DoP), Bit-Perfect bypass, 10-band Web Audio EQ, synced lyrics, listening stats & Replay, CastV2/DLNA, YouTube search suggestions refinement + SoundCloud/JioSaavn playback & AutoPlay auto-fallback (`core-sources`), mobile sync, auto-updater, and deep Windows integration.
+> ### 🎉 Release `v1.70.0`
+> **BitChord Desktop v1.70.0 is now available for Windows!**
+> Introducing standalone **BitChord Accounts & Cross-Device Cloud Sync** powered by Supabase (username/email sign-in, registration, 6-digit OTP reset, encrypted DPAPI vault storage, and bidirectional sync for custom albums, listening history, Smart AutoPlay taste memory, and app/audio preferences) alongside the native Rust/Tauri 2 playback engine.
 
 ---
 
@@ -29,17 +29,18 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.66.1`)
+## 🚦 Release & Feature Status (`v1.70.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
+| **BitChord Accounts & Cloud Sync** | 🟢 Ready | Supabase-backed accounts (`@username`/email login, OTP reset, DPAPI storage) + bidirectional sync for Custom Albums, Listening Stats, Taste Memory, and Settings |
 | **Audio Playback Engine** | 🟢 Ready | Low-latency Symphonia decoding + CPAL/WASAPI/ASIO & DSD (DoP) audio output |
 | **Audio Device Hotplugging**| 🟢 Ready | Dynamic runtime device detection, hot-swap, and device selection modal |
 | **Web Audio 10-Band EQ** | 🟢 Ready | 10 frequency bands, pre-amp control, and built-in genre presets |
 | **Audio Pipeline Inspector**| 🟢 Ready | Real-time monitoring of sample rate, channels, bit depth, and buffer size |
 | **Synced Lyrics** | 🟢 Ready | Side panel drawer & full-screen view (LRCLIB, Kugou, YouTube captions) |
 | **Windows SMTC Integration**| 🟢 Ready | Hardware media keys, volume overlay, and taskbar thumbnail previews |
-| **Windows DPAPI & Quick Sign-In** | 🟢 Ready | Hardware-backed `CryptProtectData` vault, QR Quick Sign-In (`QuickSignInModal`), and One-Key Session export/import |
+| **Windows DPAPI & Quick Sign-In** | 🟢 Ready | Hardware-backed `CryptProtectData` vault, BitChord Account / YouTube Music sign-in modal (`QuickSignInModal`), and QR / Pair-Code linking |
 | **Listening Stats & Replay** | 🟢 Ready | SQLite-backed listening tracker, top songs/artists, and Replay cards |
 | **Search & UpNext Queue** | 🟢 Ready | YouTube Music instant autocomplete with query fallback, shortcut quick-select, and dynamic queue timeline |
 | **Listen Together & Mobile Sync** | 🟢 Ready | WebSocket party synchronization, clock drift compensation, and mobile playback/stats sync |
@@ -107,9 +108,11 @@ bitchord-dsk/
 │   │   └── lib.rs                  # App setup & plugin initializations
 │   └── tauri.conf.json
 │
-└── web/                            # Frontend Web Application (React 19 + Vite)
-    ├── app/                        # Main player SPA (Shell, pages, state, styles)
-    └── shared/                     # Shared bridge types & protocol definitions
+├── web/                            # Frontend Web Application (React 19 + Vite)
+│   ├── app/                        # Main player SPA (Shell, pages, state, styles)
+│   └── shared/                     # Shared bridge types & protocol definitions
+│
+└── supabase/                       # BitChord Account backend (PostgreSQL RLS migrations + bitchord-auth Edge Function)
 ```
 
 ---
@@ -121,6 +124,7 @@ bitchord-dsk/
 | **Core & Engine** | Rust 2021, Tokio (async runtime), Symphonia, CPAL, WASAPI, Rusqlite, Souvlaki |
 | **Desktop Shell** | Tauri v2, Windows API (`windows-rs`) |
 | **Frontend** | React 19, TypeScript, Vite, Tailwind CSS, Lucide Icons |
+| **Cloud & Auth Backend** | Supabase (PostgreSQL RLS, Edge Functions), `@supabase/supabase-js` |
 | **State Management**| Zustand / lightweight reactive stores |
 
 ---
@@ -260,7 +264,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.66.1` (Current Release — `Z` Bump)
+### `v1.70.0` (Current Release — Large Milestone / `Y` Bump)
+- **BitChord Accounts & Authentication:** Introduced standalone BitChord Accounts (`supabase/migrations/0001_bitchord_accounts_and_sync.sql`, `supabase/functions/bitchord-auth`, `accountStore.ts`, `supabaseClient.ts`) supporting account registration with live username availability checks, sign-in via `@username` or email, 6-digit OTP password reset, profile display name updates, and in-app password changes.
+- **Cross-Device Cloud Sync:** Added bidirectional cloud synchronization (`cloudSync.ts`, `customAlbumsDb.ts`, `tasteStore.ts`, `player.ts`, `ui.ts`, `statsApi`) across **Custom Albums** (including deletion tombstones), **Listening Stats**, **Smart AutoPlay Taste Memory**, and **Portable UI & Playback Settings** (theme, background style, layout, EQ, balance, quality, DSP toggles).
+- **Encrypted Vault Isolation & Desktop UI Integration:** Extended `core-auth` DPAPI storage (`vault.rs`) and `src-tauri` commands with isolated BitChord session persistence (`Save to PC` / temporary session promotion) and device identity tracking, alongside redesigned `QuickSignInModal`, `AccountButton`, `AppShell`, and `AccountIntegrationsPage` controls (+ unit tests across Rust & TypeScript).
+
+### `v1.66.1` (`Z` Bump)
 - **YouTube-Only Search Suggestions & Identity Sync:** Added `getMusicBrowseClient()` (`innertube.ts`) so search autocomplete matches the active signed-in or anonymous session without initializing the full player bundle, falling back cleanly to anonymous YouTube browse and Google query suggestions (`fetchGoogleYtSuggestFallback`) while keeping backup tracks out of YouTube search (+ `fetchSuggestions.test.ts`).
 - **Cleaner Search Dropdown & Page State:** Updated `SearchField` (+ `SearchField.test.tsx`) to keep the suggestion menu closed when results are loading or empty, and removed stale backup-search banners in `HomePage` and `SearchPage`.
 - **Playback-Focused Backup Failover:** Narrowed backup catalog fallback (`SoundCloud`, `JioSaavn`, enabled addons) strictly to stream resolution & AutoPlay continuity in `SourcesPage`, `core-sources`, and `src-tauri`, removing redundant backup search/suggest Tauri IPC commands.

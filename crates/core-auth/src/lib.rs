@@ -17,7 +17,7 @@ pub use spotify::SpotifyService;
 pub use vault::{
     app_data_dir, set_app_data_dir_override, DesktopSessionPersistence, DiscordUser,
     EphemeralSessionOverlay, SecretVault, StoredAddonConfig, StoredAddonQualityOption,
-    StoredSmbConfig, StoredWebDavConfig, VaultData,
+    StoredBitChordAccountSession, StoredSmbConfig, StoredWebDavConfig, VaultData,
 };
 pub use youtube::{
     extract_signing_secret_present, HttpResponsePayload, YouTubeAuthService, YtAuthState,

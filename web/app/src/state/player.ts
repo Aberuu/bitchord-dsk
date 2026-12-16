@@ -1762,6 +1762,129 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 }));
 
+export interface PortablePlayerSettings {
+  autoplay: boolean;
+  autoplayMode: AutoplayMode;
+  autoplayQueueSize: number;
+  crossfadeSec: number;
+  automix: boolean;
+  automixBars: number;
+  automixPerformance: AutomixPerformance;
+  showNerdStats: boolean;
+  playbackRate: number;
+  eq: EqConfig;
+  balance: number;
+  loudnessNormalization: boolean;
+  skipSilence: boolean;
+  spatialAudio: boolean;
+  streamingQuality: StreamingQuality;
+  outputPrecision: OutputPrecision;
+}
+
+/** Exports playback preferences synced across devices, intentionally excluding PC-local DAC/device IDs. */
+export function exportPortablePlayerSettings(
+  state: Settings = usePlayer.getState(),
+): PortablePlayerSettings {
+  return {
+    autoplay: state.autoplay,
+    autoplayMode: state.autoplayMode,
+    autoplayQueueSize: state.autoplayQueueSize,
+    crossfadeSec: state.crossfadeSec,
+    automix: state.automix,
+    automixBars: state.automixBars,
+    automixPerformance: state.automixPerformance,
+    showNerdStats: state.showNerdStats,
+    playbackRate: state.playbackRate,
+    eq: state.eq,
+    balance: state.balance,
+    loudnessNormalization: state.loudnessNormalization,
+    skipSilence: state.skipSilence,
+    spatialAudio: state.spatialAudio,
+    streamingQuality: state.streamingQuality,
+    outputPrecision: state.outputPrecision,
+  };
+}
+
+/** Applies portable playback preferences pulled from cloud sync without disturbing local hardware routing. */
+export function applyPortablePlayerSettings(
+  patch: Partial<PortablePlayerSettings> | null | undefined,
+): void {
+  if (!patch || typeof patch !== 'object') return;
+  const store = usePlayer.getState();
+  if (typeof patch.autoplay === 'boolean' && patch.autoplay !== store.autoplay) {
+    store.setAutoplay(patch.autoplay);
+  }
+  if (
+    patch.autoplayMode &&
+    normalizeAutoplayMode(patch.autoplayMode) !== store.autoplayMode
+  ) {
+    store.setAutoplayMode(patch.autoplayMode);
+  }
+  if (typeof patch.autoplayQueueSize === 'number') {
+    const normalizedSize = normalizeAutoplayQueueSize(patch.autoplayQueueSize);
+    if (normalizedSize !== store.autoplayQueueSize) store.setAutoplayQueueSize(normalizedSize);
+  }
+  if (typeof patch.automix === 'boolean' && patch.automix !== store.automix) {
+    store.setAutomix(patch.automix);
+  } else if (
+    typeof patch.crossfadeSec === 'number' &&
+    !patch.automix &&
+    patch.crossfadeSec !== store.crossfadeSec
+  ) {
+    store.setCrossfade(patch.crossfadeSec);
+  }
+  if (typeof patch.automixBars === 'number' && patch.automixBars !== store.automixBars) {
+    store.setAutomixBars(patch.automixBars);
+  }
+  if (
+    (patch.automixPerformance === 'low' ||
+      patch.automixPerformance === 'balanced' ||
+      patch.automixPerformance === 'high') &&
+    patch.automixPerformance !== store.automixPerformance
+  ) {
+    store.setAutomixPerformance(patch.automixPerformance);
+  }
+  if (typeof patch.showNerdStats === 'boolean' && patch.showNerdStats !== store.showNerdStats) {
+    store.setShowNerdStats(patch.showNerdStats);
+  }
+  if (typeof patch.playbackRate === 'number' && patch.playbackRate !== store.playbackRate) {
+    store.setPlaybackRate(patch.playbackRate);
+  }
+  if (patch.eq && typeof patch.eq === 'object') {
+    const eqChanged = JSON.stringify(patch.eq) !== JSON.stringify(store.eq);
+    if (eqChanged) store.setEq(patch.eq);
+  }
+  if (typeof patch.balance === 'number' && patch.balance !== store.balance) {
+    store.setBalance(patch.balance);
+  }
+  if (
+    typeof patch.loudnessNormalization === 'boolean' &&
+    patch.loudnessNormalization !== store.loudnessNormalization
+  ) {
+    store.setLoudnessNormalization(patch.loudnessNormalization);
+  }
+  if (typeof patch.skipSilence === 'boolean' && patch.skipSilence !== store.skipSilence) {
+    store.setSkipSilence(patch.skipSilence);
+  }
+  if (typeof patch.spatialAudio === 'boolean' && patch.spatialAudio !== store.spatialAudio) {
+    store.setSpatialAudio(patch.spatialAudio);
+  }
+  if (
+    (patch.streamingQuality === 'lossless' ||
+      patch.streamingQuality === 'high' ||
+      patch.streamingQuality === 'normal') &&
+    patch.streamingQuality !== store.streamingQuality
+  ) {
+    store.setStreamingQuality(patch.streamingQuality);
+  }
+  if (
+    (patch.outputPrecision === 'pcm16' || patch.outputPrecision === 'float32') &&
+    patch.outputPrecision !== store.outputPrecision
+  ) {
+    store.setOutputPrecision(patch.outputPrecision);
+  }
+}
+
 // For browser-driven tests, next to __bcAudio.
 if (import.meta.env.DEV) {
   Object.assign(window, {

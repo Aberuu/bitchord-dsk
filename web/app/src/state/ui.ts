@@ -4,6 +4,15 @@ import { desktopApi, isTauriDesktop, type WindowStartupMode } from '@/desktop/ta
 export type SidePanel = 'up-next' | 'lyrics' | null;
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type BackgroundStyle = 'gradient' | 'sidebar';
+export type QuickSignInInitialView = 'signin' | 'register' | 'reset';
+
+export interface PortableUiSettings {
+  theme: ThemePreference;
+  backgroundStyle: BackgroundStyle;
+  sidebarCompact: boolean;
+  windowStartupMode: WindowStartupMode;
+  minimizeToTray: boolean;
+}
 
 interface UiState {
   sidePanel: SidePanel;
@@ -23,6 +32,8 @@ interface UiState {
   setShortcutsOpen: (open: boolean) => void;
   quickSignInOpen: boolean;
   setQuickSignInOpen: (open: boolean) => void;
+  quickSignInInitialView: QuickSignInInitialView;
+  openQuickSignIn: (view?: QuickSignInInitialView) => void;
   quickSignInRemindedThisRun: boolean;
   remindQuickSignInLater: () => void;
   pairMobileOpen: boolean;
@@ -101,7 +112,14 @@ export const useUi = create<UiState>()((set) => ({
   shortcutsOpen: false,
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   quickSignInOpen: false,
-  setQuickSignInOpen: (quickSignInOpen) => set({ quickSignInOpen }),
+  setQuickSignInOpen: (quickSignInOpen) =>
+    set((s) => ({
+      quickSignInOpen,
+      quickSignInInitialView: quickSignInOpen ? s.quickSignInInitialView : 'signin',
+    })),
+  quickSignInInitialView: 'signin',
+  openQuickSignIn: (view = 'signin') =>
+    set({ quickSignInOpen: true, quickSignInInitialView: view }),
   quickSignInRemindedThisRun: false,
   remindQuickSignInLater: () => set({ quickSignInOpen: false, quickSignInRemindedThisRun: true }),
   pairMobileOpen: false,
@@ -163,3 +181,39 @@ export const useUi = create<UiState>()((set) => ({
 }));
 
 if (import.meta.env.DEV) Object.assign(window, { __bcUi: useUi });
+
+export function exportPortableUiSettings(state: UiState = useUi.getState()): PortableUiSettings {
+  return {
+    theme: state.theme,
+    backgroundStyle: state.backgroundStyle,
+    sidebarCompact: state.sidebarCompact,
+    windowStartupMode: state.windowStartupMode,
+    minimizeToTray: state.minimizeToTray,
+  };
+}
+
+export function applyPortableUiSettings(patch: Partial<PortableUiSettings> | null | undefined): void {
+  if (!patch || typeof patch !== 'object') return;
+  const store = useUi.getState();
+  if (patch.theme === 'system' || patch.theme === 'light' || patch.theme === 'dark') {
+    if (patch.theme !== store.theme) store.setTheme(patch.theme);
+  }
+  if (patch.backgroundStyle === 'gradient' || patch.backgroundStyle === 'sidebar') {
+    if (patch.backgroundStyle !== store.backgroundStyle) store.setBackgroundStyle(patch.backgroundStyle);
+  }
+  if (typeof patch.sidebarCompact === 'boolean' && patch.sidebarCompact !== store.sidebarCompact) {
+    store.setSidebarCompact(patch.sidebarCompact);
+  }
+  if (
+    patch.windowStartupMode === 'remember' ||
+    patch.windowStartupMode === 'maximized' ||
+    patch.windowStartupMode === 'fullscreen'
+  ) {
+    if (patch.windowStartupMode !== store.windowStartupMode) {
+      store.setWindowStartupMode(patch.windowStartupMode);
+    }
+  }
+  if (typeof patch.minimizeToTray === 'boolean' && patch.minimizeToTray !== store.minimizeToTray) {
+    store.setMinimizeToTray(patch.minimizeToTray);
+  }
+}

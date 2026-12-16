@@ -76,6 +76,22 @@ pub struct VaultData {
     pub webdav: Option<StoredWebDavConfig>,
     #[serde(default)]
     pub smb: Option<StoredSmbConfig>,
+    #[serde(default)]
+    pub bitchord_account: Option<StoredBitChordAccountSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredBitChordAccountSession {
+    pub user_id: String,
+    pub username: String,
+    pub email: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -161,6 +177,7 @@ impl Default for VaultData {
             sources_track_length_tolerance_sec: Some(5),
             webdav: None,
             smb: None,
+            bitchord_account: None,
         }
     }
 }
@@ -187,6 +204,7 @@ pub struct SecretVault {
     path: PathBuf,
     data: RwLock<VaultData>,
     ephemeral: RwLock<Option<EphemeralSessionOverlay>>,
+    ephemeral_bitchord_account: RwLock<Option<StoredBitChordAccountSession>>,
 }
 
 impl SecretVault {
@@ -215,6 +233,7 @@ impl SecretVault {
             path,
             data: RwLock::new(data),
             ephemeral: RwLock::new(None),
+            ephemeral_bitchord_account: RwLock::new(None),
         })
     }
 
@@ -337,6 +356,65 @@ impl SecretVault {
 
     pub fn ephemeral_source(&self) -> Option<String> {
         self.ephemeral.read().as_ref().map(|e| e.source.clone())
+    }
+
+    pub fn bitchord_account_session(
+        &self,
+    ) -> (Option<StoredBitChordAccountSession>, DesktopSessionPersistence) {
+        if let Some(eph) = self.ephemeral_bitchord_account.read().clone() {
+            return (Some(eph), DesktopSessionPersistence::Temporary);
+        }
+        if let Some(saved) = self.data.read().bitchord_account.clone() {
+            return (Some(saved), DesktopSessionPersistence::Persistent);
+        }
+        (None, DesktopSessionPersistence::SignedOut)
+    }
+
+    pub fn save_bitchord_account_session(
+        &self,
+        session: StoredBitChordAccountSession,
+        keep_signed_in: bool,
+    ) -> Result<DesktopSessionPersistence> {
+        if keep_signed_in {
+            *self.ephemeral_bitchord_account.write() = None;
+            self.update(|data| {
+                data.bitchord_account = Some(session);
+            })?;
+            Ok(DesktopSessionPersistence::Persistent)
+        } else {
+            *self.ephemeral_bitchord_account.write() = Some(session);
+            if self.data.read().bitchord_account.is_some() {
+                self.update(|data| {
+                    data.bitchord_account = None;
+                })?;
+            }
+            Ok(DesktopSessionPersistence::Temporary)
+        }
+    }
+
+    pub fn promote_ephemeral_bitchord_account(&self) -> Result<bool> {
+        let Some(eph) = self.ephemeral_bitchord_account.read().clone() else {
+            return Ok(false);
+        };
+        self.update(|data| {
+            data.bitchord_account = Some(eph);
+        })?;
+        *self.ephemeral_bitchord_account.write() = None;
+        Ok(true)
+    }
+
+    pub fn clear_bitchord_account_session(&self) -> Result<()> {
+        *self.ephemeral_bitchord_account.write() = None;
+        if self.data.read().bitchord_account.is_some() {
+            self.update(|data| {
+                data.bitchord_account = None;
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_ephemeral_bitchord_account(&self) {
+        *self.ephemeral_bitchord_account.write() = None;
     }
 
     pub fn update<F>(&self, mutate: F) -> Result<VaultData>
@@ -586,6 +664,68 @@ mod tests {
             persisted.snapshot().spotify_sp_dc.as_deref(),
             Some("sp_dc_temp")
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bitchord_account_session_supports_ephemeral_promote_and_isolated_clear() {
+        let dir = std::env::temp_dir().join(format!("bitchord-account-vault-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vault.bin");
+
+        let vault = SecretVault::open_at(path.clone()).expect("open clean");
+        vault
+            .update(|d| {
+                d.yt_cookie_header = Some("SAPISID=yt_keep".into());
+                d.spotify_sp_dc = Some("sp_keep".into());
+            })
+            .expect("seed music services");
+
+        let sample = StoredBitChordAccountSession {
+            user_id: "usr-123".into(),
+            username: "aberuu".into(),
+            email: "aberuu@example.com".into(),
+            display_name: "Aberuu".into(),
+            avatar_url: None,
+            access_token: "access-jwt".into(),
+            refresh_token: "refresh-tok".into(),
+            expires_at: 1_900_000_000,
+        };
+
+        let persistence = vault
+            .save_bitchord_account_session(sample.clone(), false)
+            .expect("save temporary");
+        assert_eq!(persistence, DesktopSessionPersistence::Temporary);
+        let (active, state) = vault.bitchord_account_session();
+        assert_eq!(state, DesktopSessionPersistence::Temporary);
+        assert_eq!(active, Some(sample.clone()));
+
+        // Clearing YouTube ephemeral overlay must not affect BitChord Account session.
+        vault.clear_ephemeral_auth();
+        assert_eq!(vault.bitchord_account_session().1, DesktopSessionPersistence::Temporary);
+
+        // Reopening fresh loses the temporary BitChord session while keeping persisted cookies.
+        let reopened = SecretVault::open_at(path.clone()).expect("reopen");
+        assert_eq!(reopened.bitchord_account_session(), (None, DesktopSessionPersistence::SignedOut));
+        assert_eq!(reopened.snapshot().yt_cookie_header.as_deref(), Some("SAPISID=yt_keep"));
+
+        // Promote to encrypted persistent vault.bin.
+        assert!(vault.promote_ephemeral_bitchord_account().expect("promote"));
+        let persisted = SecretVault::open_at(path.clone()).expect("reopen promoted");
+        assert_eq!(
+            persisted.bitchord_account_session(),
+            (Some(sample), DesktopSessionPersistence::Persistent)
+        );
+        assert_eq!(persisted.snapshot().spotify_sp_dc.as_deref(), Some("sp_keep"));
+
+        // Clearing BitChord account keeps YouTube and Spotify credentials untouched.
+        persisted.clear_bitchord_account_session().expect("clear");
+        let after_clear = SecretVault::open_at(path.clone()).expect("reopen cleared");
+        assert_eq!(after_clear.bitchord_account_session(), (None, DesktopSessionPersistence::SignedOut));
+        assert_eq!(after_clear.snapshot().yt_cookie_header.as_deref(), Some("SAPISID=yt_keep"));
+        assert_eq!(after_clear.snapshot().spotify_sp_dc.as_deref(), Some("sp_keep"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -10,4 +10,9 @@ export const config = {
   androidAppUrl: import.meta.env.VITE_ANDROID_APP_URL || 'https://github.com/kushagrasinghx/BitChord/releases/latest',
   /** BitChord's Listen Together server. Matches BitChord Android's default cloud server. */
   partyServerUrl: import.meta.env.VITE_PARTY_SERVER_URL ?? 'https://bitchord-listen-together.onrender.com',
+  /** Dedicated Supabase project URL & publishable key for BitChord Account auth and cloud sync. */
+  supabaseUrl: import.meta.env.VITE_BITCHORD_SUPABASE_URL || 'https://lusbxjozdwserxlpobpl.supabase.co',
+  supabasePublishableKey:
+    import.meta.env.VITE_BITCHORD_SUPABASE_PUBLISHABLE_KEY ||
+    'sb_publishable_k1BXXG0Dk1tiyIh_hQOb0A_pKxg9XXV',
 } as const;

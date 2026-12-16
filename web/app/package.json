@@ -1,6 +1,6 @@
 {
   "name": "@bitchord/app",
-  "version": "1.66.1",
+  "version": "1.70.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@bitchord/shared": "workspace:*",
+    "@supabase/supabase-js": "^2.120.0",
     "@tanstack/react-query": "^5.104.3",
     "@tanstack/react-virtual": "^3.14.19",
     "@tauri-apps/api": "^2.12.5",
