@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import shaka from 'shaka-player/dist/shaka-player.compiled';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as ytAuth from '@/extension/useYtAuth';
+import { sanitizePlaybackUri, sanitizeUiErrorMessage } from '../errorSanitizer';
+import { botguard } from './botguard';
+import * as innertube from './innertube';
+import * as resolver from './resolver';
 import {
   CLIENT_ATTEMPTS,
   CLIENT_ORDER,
@@ -9,12 +14,16 @@ import {
   onSessionChanged,
   resolvePlayer,
 } from './resolver';
-import { YouTubeEngine } from './engine';
+import { describePlaybackError, formatPlaybackError, YouTubeEngine } from './engine';
 
 describe('YouTube playback fallback and Shaka critical error recovery', () => {
   beforeEach(() => {
     localStorage.clear();
     onSessionChanged();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('includes mobile and VR fallback clients in the player pool', () => {
@@ -108,10 +117,11 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     engine.onRecovered = recoveredSpy;
     engine.shouldResumeOnRecover = () => true;
 
-    (engine as unknown as { current: { videoId: string; client: string; signed: boolean } }).current = {
+    (engine as unknown as { current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } }).current = {
       videoId: 'vid-recover',
       client: 'VISIONOS',
       signed: false,
+      mode: 'direct',
     };
 
     const criticalTimeout = {
@@ -124,8 +134,258 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(loadSpy).toHaveBeenCalledWith('vid-recover', { startSec: 0, autoplay: true });
+    expect(loadSpy).toHaveBeenCalledWith('vid-recover', { startSec: 0, autoplay: true, preferSabr: false });
     expect(recoveredSpy).toHaveBeenCalledTimes(1);
     expect(recoveredSpy.mock.calls[0]![0].client).toBe('ANDROID_VR');
+  });
+
+  it('switches mid-stream direct 403 errors to SABR without excluding the client', async () => {
+    const audio = new Audio();
+    const engine = new YouTubeEngine(audio);
+    const loadSpy = vi.spyOn(engine, 'load').mockResolvedValue({
+      videoId: 'vid-403',
+      title: 'Pesisir',
+      author: 'Hindia',
+      durationSec: 266,
+      thumbnails: [],
+      client: 'VISIONOS',
+      format: '251 opus 140kbps SABR',
+      stream: {
+        codec: 'Opus',
+        itag: '251',
+        bitrateKbps: 140,
+        sampleRateHz: 48000,
+        channels: 2,
+        mode: 'SABR',
+      },
+      loudnessDb: null,
+    });
+    const recoveredSpy = vi.fn();
+    engine.onRecovered = recoveredSpy;
+    engine.shouldResumeOnRecover = () => true;
+
+    (engine as unknown as { current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } }).current = {
+      videoId: 'vid-403',
+      client: 'VISIONOS',
+      signed: false,
+      mode: 'direct',
+    };
+
+    const refusalError = new shaka.util.Error(
+      shaka.util.Error.Severity.CRITICAL,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.BAD_HTTP_STATUS,
+      'http://127.0.0.1:54321/abcdef0123456789abcdef0123456789/proxy?url=https%3A%2F%2Frr5---sn.googlevideo.com%2Fvideoplayback%3Fc%3DVISIONOS%26sig%3DTOPSECRET',
+      403,
+    );
+
+    (engine as unknown as { onShakaError: (e: shaka.util.Error) => void }).onShakaError(refusalError);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(loadSpy).toHaveBeenCalledWith('vid-403', { startSec: 0, autoplay: true, preferSabr: true });
+    expect(clientsFor('vid-403', false)).toContain('VISIONOS');
+    expect(recoveredSpy).toHaveBeenCalledTimes(1);
+    expect(recoveredSpy.mock.calls[0]![0].stream.mode).toBe('SABR');
+  });
+
+  it('retries SABR on the same response when direct playback hits HTTP 403', async () => {
+    const audio = new Audio();
+    const engine = new YouTubeEngine(audio);
+    const engineAny = engine as unknown as {
+      startStream: (
+        player: shaka.Player,
+        resolved: resolver.ResolvedPlayer,
+        startSec: number,
+        autoplay: boolean,
+        generation: number,
+        preferSabr?: boolean,
+      ) => Promise<{ stream: { mode: 'direct' | 'SABR' } }>;
+      directManifest: ReturnType<typeof vi.fn>;
+      sabrManifest: ReturnType<typeof vi.fn>;
+      selectAudio: ReturnType<typeof vi.fn>;
+      firstAudio: ReturnType<typeof vi.fn>;
+    };
+
+    const fakePlayer = {
+      unload: vi.fn(async () => {}),
+      load: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new shaka.util.Error(
+            shaka.util.Error.Severity.CRITICAL,
+            shaka.util.Error.Category.NETWORK,
+            shaka.util.Error.Code.BAD_HTTP_STATUS,
+            'http://127.0.0.1:54321/secret/proxy?url=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%3Fc%3DVISIONOS',
+            403,
+          ),
+        )
+        .mockResolvedValueOnce(undefined),
+      seekRange: () => ({ start: 0, end: 266 }),
+    } as unknown as shaka.Player;
+
+    engineAny.directManifest = vi.fn(async () => '<MPD />');
+    engineAny.sabrManifest = vi.fn(async () => '<MPD />');
+    engineAny.selectAudio = vi.fn(() => ({
+      label: '251 opus 140kbps',
+      stats: { codec: 'Opus', itag: '251', bitrateKbps: 140, sampleRateHz: 48000, channels: 2 },
+    }));
+    engineAny.firstAudio = vi.fn(async () => {});
+
+    const resolved = {
+      videoId: 'vid-direct-403',
+      client: 'VISIONOS',
+      signed: false,
+      yt: {} as resolver.ResolvedPlayer['yt'],
+      info: {
+        basic_info: { title: 'Pesisir', author: 'Hindia', duration: 266, thumbnail: [] },
+        streaming_data: {
+          server_abr_streaming_url: 'https://rr1.googlevideo.com/sabr',
+          adaptive_formats: [{ has_audio: true, has_video: false, url: 'https://rr1.googlevideo.com/videoplayback' }],
+        },
+        player_config: null,
+      },
+    } as unknown as resolver.ResolvedPlayer;
+
+    const loaded = await engineAny.startStream(fakePlayer, resolved, 0, false, 0);
+    expect(engineAny.directManifest).toHaveBeenCalledTimes(1);
+    expect(engineAny.sabrManifest).toHaveBeenCalledTimes(1);
+    expect(loaded.stream.mode).toBe('SABR');
+  });
+
+  it('uses SABR immediately for a WebPO client when no PO token is minted', async () => {
+    const audio = new Audio();
+    const engine = new YouTubeEngine(audio);
+    vi.spyOn(botguard, 'mint').mockResolvedValue(undefined);
+
+    const engineAny = engine as unknown as {
+      startStream: (
+        player: shaka.Player,
+        resolved: resolver.ResolvedPlayer,
+        startSec: number,
+        autoplay: boolean,
+        generation: number,
+      ) => Promise<{ stream: { mode: 'direct' | 'SABR' } }>;
+      directManifest: ReturnType<typeof vi.fn>;
+      sabrManifest: ReturnType<typeof vi.fn>;
+      selectAudio: ReturnType<typeof vi.fn>;
+      firstAudio: ReturnType<typeof vi.fn>;
+    };
+
+    const fakePlayer = {
+      unload: vi.fn(async () => {}),
+      load: vi.fn(async () => {}),
+      seekRange: () => ({ start: 0, end: 266 }),
+    } as unknown as shaka.Player;
+
+    engineAny.directManifest = vi.fn(async () => '<MPD />');
+    engineAny.sabrManifest = vi.fn(async () => '<MPD />');
+    engineAny.selectAudio = vi.fn(() => ({
+      label: '251 opus 140kbps',
+      stats: { codec: 'Opus', itag: '251', bitrateKbps: 140, sampleRateHz: 48000, channels: 2 },
+    }));
+    engineAny.firstAudio = vi.fn(async () => {});
+
+    const resolved = {
+      videoId: 'vid-webpo-nopot',
+      client: 'YTMUSIC',
+      signed: false,
+      yt: {} as resolver.ResolvedPlayer['yt'],
+      info: {
+        basic_info: { title: 'Pesisir', author: 'Hindia', duration: 266, thumbnail: [] },
+        streaming_data: {
+          server_abr_streaming_url: 'https://rr1.googlevideo.com/sabr',
+          adaptive_formats: [{ has_audio: true, has_video: false, url: 'https://rr1.googlevideo.com/videoplayback' }],
+        },
+        player_config: null,
+      },
+    } as unknown as resolver.ResolvedPlayer;
+
+    const loaded = await engineAny.startStream(fakePlayer, resolved, 0, false, 0);
+    expect(engineAny.directManifest).not.toHaveBeenCalled();
+    expect(engineAny.sabrManifest).toHaveBeenCalledTimes(1);
+    expect(loaded.stream.mode).toBe('SABR');
+  });
+
+  it('walks multiple signed-in clients instead of stopping after the first 403', async () => {
+    const audio = new Audio();
+    const engine = new YouTubeEngine(audio);
+    vi.spyOn(ytAuth, 'ytAuthSnapshot').mockReturnValue({ signedIn: true } as ReturnType<typeof ytAuth.ytAuthSnapshot>);
+    vi.spyOn(botguard, 'init').mockResolvedValue();
+    const anonYt = { tag: 'anon' } as unknown as resolver.ResolvedPlayer['yt'];
+    const signedYt = { tag: 'signed' } as unknown as resolver.ResolvedPlayer['yt'];
+    vi.spyOn(innertube, 'getInnertube').mockResolvedValue(anonYt);
+    vi.spyOn(innertube, 'getSignedInnertube').mockResolvedValue(signedYt);
+
+    const engineAny = engine as unknown as {
+      ensurePlayer: ReturnType<typeof vi.fn>;
+      startStream: ReturnType<typeof vi.fn>;
+    };
+    engineAny.ensurePlayer = vi.fn(async () => ({}) as shaka.Player);
+
+    const signedAttempts: string[] = [];
+    vi.spyOn(resolver, 'resolvePlayer').mockImplementation(async (_yt, vid, skip, signed) => {
+      if (!signed) {
+        return { videoId: vid, client: 'VISIONOS', signed: false, yt: anonYt, info: {} } as unknown as resolver.ResolvedPlayer;
+      }
+      const next = (['YTMUSIC', 'WEB'] as const).find((c) => !skip?.has(c));
+      if (!next) throw new Error('No YouTube client would play this track');
+      signedAttempts.push(next);
+      return { videoId: vid, client: next, signed: true, yt: signedYt, info: {} } as unknown as resolver.ResolvedPlayer;
+    });
+
+    const refusal = new shaka.util.Error(
+      shaka.util.Error.Severity.CRITICAL,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.BAD_HTTP_STATUS,
+      'http://127.0.0.1:54321/secrettoken/proxy?url=https%3A%2F%2Frr5.googlevideo.com%2Fvideoplayback%3Fc%3DWEB_REMIX',
+      403,
+    );
+    engineAny.startStream = vi.fn(async (_player, resolved: resolver.ResolvedPlayer) => {
+      if (!resolved.signed || resolved.client === 'YTMUSIC') throw refusal;
+      return {
+        videoId: resolved.videoId,
+        title: 'Pesisir',
+        author: 'Hindia',
+        durationSec: 266,
+        thumbnails: [],
+        client: resolved.client,
+        format: '251 opus 140kbps SABR',
+        stream: { codec: 'Opus', itag: '251', bitrateKbps: 140, sampleRateHz: 48000, channels: 2, mode: 'SABR' },
+        loudnessDb: null,
+      };
+    });
+
+    const loaded = await engine.load('vid-signed-loop', { autoplay: false });
+    expect(signedAttempts).toEqual(['YTMUSIC', 'WEB']);
+    expect(loaded.client).toBe('WEB');
+  });
+
+  it('never leaks loopback URLs, proxy tokens, or query secrets in logs or UI errors', () => {
+    const rawUri =
+      'http://127.0.0.1:54321/abcdef0123456789abcdef0123456789/proxy?url=' +
+      encodeURIComponent(
+        'https://rr5---sn.googlevideo.com/videoplayback?c=WEB_REMIX&sig=SIGSECRET&pot=POTSECRET&lsig=LSIGSECRET',
+      );
+    const shaka403 = new shaka.util.Error(
+      shaka.util.Error.Severity.CRITICAL,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.BAD_HTTP_STATUS,
+      rawUri,
+      403,
+    );
+
+    expect(sanitizePlaybackUri(rawUri)).toBe('c=WEB_REMIX host=rr5---sn.googlevideo.com');
+    const logLine = describePlaybackError(shaka403);
+    expect(logLine).toBe('Shaka 1001 HTTP 403 [c=WEB_REMIX host=rr5---sn.googlevideo.com]');
+    expect(logLine).not.toContain('127.0.0.1');
+    expect(logLine).not.toContain('abcdef0123456789');
+    expect(logLine).not.toContain('SIGSECRET');
+    expect(logLine).not.toContain('POTSECRET');
+
+    const uiLine = formatPlaybackError(shaka403);
+    expect(uiLine).toBe('Stream blocked (HTTP 403)');
+    expect(sanitizeUiErrorMessage(`Shaka 1001 HTTP 403 ${rawUri}`)).toBe('Stream blocked (HTTP 403)');
+    expect(sanitizeUiErrorMessage(`failed fetching ${rawUri}`)).toBe('Could not play this track');
   });
 });

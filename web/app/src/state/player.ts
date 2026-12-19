@@ -27,6 +27,7 @@ import {
   type ReplacementResolveOptions,
   type ResolvedPlaybackSource,
 } from '@/playback/sourceResolver';
+import { sanitizeUiErrorMessage } from '@/playback/errorSanitizer';
 import { useSources } from '@/state/sources';
 import { DESKTOP_AUDIO_DEVICES_KEY } from '@/desktop/useDesktopAudioDevices';
 import { extensionQueryKey } from '@/extension/useExtension';
@@ -840,7 +841,7 @@ function getDecks(): Promise<Deck[]> {
           return;
         }
         trackLog.e(`stopped: ${message}`, videoId);
-        usePlayer.setState({ status: 'error', error: message });
+        usePlayer.setState({ status: 'error', error: sanitizeUiErrorMessage(message) });
       };
       engine.onRecovered = (track) => {
         if (decks?.[active] !== deck || deck.loadedTrackId !== track.videoId) return;
@@ -2559,7 +2560,7 @@ async function startAt(
     } catch (error) {
       if (token !== loadToken) return;
       const message = error instanceof Error ? error.message : String(error);
-      usePlayer.setState({ status: 'error', error: message });
+      usePlayer.setState({ status: 'error', error: sanitizeUiErrorMessage(message) });
     }
     return;
   }
@@ -2875,7 +2876,7 @@ async function startAt(
   } catch (error) {
     if (token !== loadToken || (error instanceof Error && error.name === 'SupersededError')) return;
     const message = error instanceof Error ? error.message : String(error);
-    usePlayer.setState({ status: 'error', error: message });
+    usePlayer.setState({ status: 'error', error: sanitizeUiErrorMessage(message) });
     // A track the player reached on its own that can't play is skipped, as on the phone.
     if (auto && planNext(true)) {
       trackLog.w(`skipping: ${message}`, trackId);
@@ -3410,7 +3411,7 @@ function bindElement(deck: Deck, n: number) {
     }
     if (deck.directUrlActive) {
       trackLog.e(`stream failed: ${mediaMsg}`, vid);
-      usePlayer.setState({ status: 'error', error: mediaMsg || 'Stream playback failed' });
+      usePlayer.setState({ status: 'error', error: sanitizeUiErrorMessage(mediaMsg || 'Stream playback failed') });
     }
   });
   element.addEventListener('ended', () => {

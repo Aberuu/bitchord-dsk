@@ -3,6 +3,7 @@ import { buildSabrFormat } from 'googlevideo/utils';
 import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { proxyUrl } from '@/desktop/tauriBridge';
+import { sanitizePlaybackUri, sanitizeUiErrorMessage } from '../errorSanitizer';
 import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
@@ -72,6 +73,9 @@ const RETRY_STREAMING_SECONDS = 2;
 
 /** Waiting longer than this for the first audio means the client's stream isn't going to start. */
 const FIRST_AUDIO_TIMEOUT_MS = 15_000;
+/** Remember tracks whose direct URLs returned 401/403 so recovery uses SABR instead. */
+const DIRECT_REFUSED_TTL_MS = 10 * 60_000;
+const MAX_DIRECT_REFUSED = 64;
 
 /**
  * YouTube playback in the browser (prompt §5.2): a player request through
@@ -92,7 +96,8 @@ export class YouTubeEngine {
   private loading = false;
   private recovering = false;
   private recoveryState: { videoId: string; count: number } = { videoId: '', count: 0 };
-  private current: { videoId: string; client: PlayerClientName; signed: boolean } | null = null;
+  private directRefused = new Map<string, number>();
+  private current: { videoId: string; client: PlayerClientName; signed: boolean; mode: 'direct' | 'SABR' } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
   private direct: ResolvedPlayer | null = null;
   private preferredCodecs: string[];
@@ -161,12 +166,27 @@ export class YouTubeEngine {
     await botguard.init().catch((error: unknown) => trackLog.w(`BotGuard warm-up failed: ${String(error)}`));
   }
 
+  private shouldPreferSabr(videoId: string): boolean {
+    const until = this.directRefused.get(videoId);
+    if (until === undefined) return false;
+    if (until <= Date.now()) {
+      this.directRefused.delete(videoId);
+      return false;
+    }
+    return true;
+  }
+
+  private markDirectRefused(videoId: string) {
+    if (this.directRefused.size >= MAX_DIRECT_REFUSED) this.directRefused.clear();
+    this.directRefused.set(videoId, Date.now() + DIRECT_REFUSED_TTL_MS);
+  }
+
   /**
    * Loads [videoId] and starts it at [startSec]. Resolves once audio is
    * actually flowing; rejects with [UnplayableError] for a settled "no",
    * [SupersededError] if another load replaced this one.
    */
-  async load(videoId: string, { startSec = 0, autoplay = true } = {}): Promise<LoadedTrack> {
+  async load(videoId: string, { startSec = 0, autoplay = true, preferSabr = false } = {}): Promise<LoadedTrack> {
     const generation = ++this.generation;
     this.loading = true;
     const started = performance.now();
@@ -187,7 +207,9 @@ export class YouTubeEngine {
         try {
           resolved = await timed('player request', videoId, () => resolvePlayer(yt, videoId, skip, signed));
         } catch (error) {
-          lastError = error;
+          const poolExhausted =
+            skip.size > 0 && error instanceof Error && error.message === 'No YouTube client would play this track';
+          if (!poolExhausted) lastError = error;
           const isPermanentNonAge = error instanceof UnplayableError && !error.ageGated;
           if (!isPermanentNonAge && !triedSigned && ytAuthSnapshot().signedIn) {
             trackLog.i(
@@ -212,11 +234,13 @@ export class YouTubeEngine {
             attempt = -1;
             continue;
           }
+          if (poolExhausted && lastError) break;
           throw error;
         }
         this.checkCurrent(generation);
         try {
-          const track = await this.startStream(player, resolved, startSec, autoplay, generation);
+          const useSabr = preferSabr || this.shouldPreferSabr(videoId);
+          const track = await this.startStream(player, resolved, startSec, autoplay, generation, useSabr);
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -228,25 +252,26 @@ export class YouTubeEngine {
           skip.add(resolved.client);
           excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
         }
-      }
-      if (!triedSigned && ytAuthSnapshot().signedIn && !(lastError instanceof UnplayableError && !lastError.ageGated)) {
-        trackLog.i('anonymous streaming clients exhausted; trying signed-in session', videoId);
-        const signedYt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
-        const resolved = await timed('player request', videoId, () => resolvePlayer(signedYt, videoId, new Set(), true));
-        this.checkCurrent(generation);
-        const track = await this.startStream(player, resolved, startSec, autoplay, generation);
-        trackLog.i(
-          `playing via ${track.client} (signed in fallback), ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
-          videoId,
-        );
-        return track;
+        if (
+          attempt === CLIENT_ATTEMPTS - 1 &&
+          !triedSigned &&
+          ytAuthSnapshot().signedIn &&
+          !(lastError instanceof UnplayableError && !lastError.ageGated)
+        ) {
+          trackLog.i('anonymous streaming clients exhausted; trying signed-in session', videoId);
+          yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
+          signed = true;
+          triedSigned = true;
+          skip.clear();
+          attempt = -1;
+        }
       }
       throw lastError instanceof Error ? lastError : new Error('No YouTube client could stream this track');
     } catch (error) {
-      if (!(error instanceof SupersededError)) {
-        trackLog.e(`load failed: ${describe(error)}`, videoId);
-      }
-      throw error;
+      if (error instanceof SupersededError) throw error;
+      trackLog.e(`load failed: ${describe(error)}`, videoId);
+      if (error instanceof UnplayableError) throw error;
+      throw new Error(formatPlaybackError(error));
     } finally {
       if (generation === this.generation) this.loading = false;
     }
@@ -262,52 +287,87 @@ export class YouTubeEngine {
     startSec: number,
     autoplay: boolean,
     generation: number,
+    preferSabr = false,
   ): Promise<LoadedTrack> {
     const { videoId, client, info, signed } = resolved;
-    await player.unload();
-    this.adapter?.dispose();
-    this.adapter = null;
-    this.current = { videoId, client, signed };
-    this.direct = null;
+    const hasDirect = hasDirectAudio(info);
+    const hasSabr = !!info.streaming_data?.server_abr_streaming_url;
+    let useDirect = hasDirect && !(preferSabr && hasSabr);
+    let directPot: string | null | undefined = undefined;
 
-    const direct = hasDirectAudio(info);
-    const manifest = direct ? await this.directManifest(resolved) : await this.sabrManifest(player, resolved);
-    this.checkCurrent(generation);
-    const mode = direct ? 'direct' : 'SABR';
-
-    await timed(`${client} ${mode} load`, videoId, () =>
-      player.load(`data:application/dash+xml;base64,${btoa(manifest)}`, startSec, 'application/dash+xml'),
-    );
-    this.checkCurrent(generation);
-    const selected = this.selectAudio(player);
-    const format = `${selected.label} ${mode}`;
-    if (direct) this.direct = resolved;
-
-    if (autoplay) {
-      await this.audio.play().catch((error: unknown) => {
-        // Autoplay without a gesture is refused; the track is loaded and the
-        // play button will start it.
-        if (error instanceof DOMException && error.name === 'NotAllowedError') {
-          trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
-        } else throw error;
+    if (useDirect && usesWebPo(client)) {
+      const minted = await botguard.mint(videoId).catch((error: unknown) => {
+        trackLog.w(`WebPO mint failed for ${client} direct stream: ${String(error)}`, videoId);
+        return undefined;
       });
+      if (!minted && hasSabr) {
+        trackLog.w(`${client} has no WebPO token; switching from direct to SABR`, videoId);
+        useDirect = false;
+      } else {
+        directPot = minted ?? null;
+      }
     }
-    await this.firstAudio(generation);
 
-    const basic = info.basic_info;
-    return {
-      videoId,
-      title: basic.title ?? '',
-      author: basic.author ?? '',
-      durationSec: basic.duration ?? Math.round(player.seekRange().end),
-      thumbnails: [...(basic.thumbnail ?? [])]
-        .map((t) => ({ url: t.url, width: t.width, height: t.height }))
-        .sort((a, b) => b.width - a.width),
-      client,
-      format,
-      stream: { ...selected.stats, mode },
-      loudnessDb: info.player_config?.audio_config?.loudness_db ?? null,
+    const loadMode = async (direct: boolean): Promise<LoadedTrack> => {
+      await player.unload();
+      this.adapter?.dispose();
+      this.adapter = null;
+      this.direct = null;
+      const mode: 'direct' | 'SABR' = direct ? 'direct' : 'SABR';
+      this.current = { videoId, client, signed, mode };
+
+      const manifest = direct
+        ? await this.directManifest(resolved, directPot)
+        : await this.sabrManifest(player, resolved);
+      this.checkCurrent(generation);
+
+      await timed(`${client} ${mode} load`, videoId, () =>
+        player.load(`data:application/dash+xml;base64,${btoa(manifest)}`, startSec, 'application/dash+xml'),
+      );
+      this.checkCurrent(generation);
+      const selected = this.selectAudio(player);
+      const format = `${selected.label} ${mode}`;
+      if (direct) this.direct = resolved;
+
+      if (autoplay) {
+        await this.audio.play().catch((error: unknown) => {
+          // Autoplay without a gesture is refused; the track is loaded and the
+          // play button will start it.
+          if (error instanceof DOMException && error.name === 'NotAllowedError') {
+            trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
+          } else throw error;
+        });
+      }
+      await this.firstAudio(generation);
+
+      const basic = info.basic_info;
+      return {
+        videoId,
+        title: basic.title ?? '',
+        author: basic.author ?? '',
+        durationSec: basic.duration ?? Math.round(player.seekRange().end),
+        thumbnails: [...(basic.thumbnail ?? [])]
+          .map((t) => ({ url: t.url, width: t.width, height: t.height }))
+          .sort((a, b) => b.width - a.width),
+        client,
+        format,
+        stream: { ...selected.stats, mode },
+        loudnessDb: info.player_config?.audio_config?.loudness_db ?? null,
+      };
     };
+
+    try {
+      return await loadMode(useDirect);
+    } catch (error) {
+      if (error instanceof SupersededError) throw error;
+      if (useDirect && hasSabr && isRefusalError(error)) {
+        this.markDirectRefused(videoId);
+        trackLog.w(`${client} direct stream refused (${describe(error)}); retrying with SABR`, videoId);
+        this.checkCurrent(generation);
+        return await loadMode(false);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -317,7 +377,7 @@ export class YouTubeEngine {
    * YouTube.js deciphers each URL (signature and n parameter) with the player
    * script while rendering the manifest.
    */
-  private async directManifest({ videoId, client, info }: ResolvedPlayer): Promise<string> {
+  private async directManifest({ videoId, client, info }: ResolvedPlayer, potOverride?: string | null): Promise<string> {
     // The SABR adapter's dispose() unregisters Shaka's http(s) schemes
     // outright; put Shaka's own fetch plugin back before a plain load.
     for (const scheme of ['http', 'https']) {
@@ -329,7 +389,15 @@ export class YouTubeEngine {
     }
     // BotGuard clients attach the streaming token to every media URL, as
     // InnerTubeX does on Android (`pot`, bound to the videoId).
-    const pot = usesWebPo(client) ? await botguard.mint(videoId).catch(() => undefined) : undefined;
+    const pot =
+      potOverride !== undefined
+        ? potOverride ?? undefined
+        : usesWebPo(client)
+          ? await botguard.mint(videoId).catch((error: unknown) => {
+              trackLog.w(`WebPO mint failed for ${client} direct manifest: ${String(error)}`, videoId);
+              return undefined;
+            })
+          : undefined;
     return info.toDash({
       format_filter: (format) => format.has_video || !format.has_audio,
       url_transformer: (url) => {
@@ -363,7 +431,12 @@ export class YouTubeEngine {
     if (!largest || largest.width! / largest.height! < MIN_VIDEO_ASPECT) return null;
     const heights = [...new Set(pictures.map((f) => f.height!))].sort((a, b) => b - a);
     const wanted = height !== null && heights.includes(height) ? height : null;
-    const pot = usesWebPo(client) ? await botguard.mint(videoId).catch(() => undefined) : undefined;
+    const pot = usesWebPo(client)
+      ? await botguard.mint(videoId).catch((error: unknown) => {
+          trackLog.w(`WebPO mint failed for ${client} video stream: ${String(error)}`, videoId);
+          return undefined;
+        })
+      : undefined;
     const manifest = await info.toDash({
       // YouTube.js drops the formats this returns true for.
       format_filter: (format) => !format.has_video || format.has_audio || (wanted !== null && format.height !== wanted),
@@ -405,7 +478,9 @@ export class YouTubeEngine {
           .then((token) => {
             webPoToken = token;
           })
-          .catch(() => {})
+          .catch((error: unknown) => {
+            trackLog.w(`WebPO mint failed for ${client} SABR stream: ${String(error)}`, videoId);
+          })
           .finally(() => {
             minting = false;
           });
@@ -504,7 +579,7 @@ export class YouTubeEngine {
     }
     if (this.recoveryState.count >= CLIENT_ATTEMPTS) {
       void this.stop();
-      this.onFatal(current.videoId, describe(error), false);
+      this.onFatal(current.videoId, formatPlaybackError(error), false);
       return;
     }
     this.recoveryState.count += 1;
@@ -512,10 +587,16 @@ export class YouTubeEngine {
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
     this.recovering = true;
-    excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+    const switchToSabr = current.mode === 'direct' && isRefusal(error);
+    if (switchToSabr) {
+      this.markDirectRefused(current.videoId);
+      trackLog.w(`${current.client} direct refused mid-stream; switching track to SABR`, current.videoId);
+    } else {
+      excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+    }
     const resumeAt = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
     const wasPlaying = !this.audio.paused || this.shouldResumeOnRecover();
-    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying })
+    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying, preferSabr: switchToSabr })
       .then((track) => {
         this.recovering = false;
         this.onRecovered(track);
@@ -524,7 +605,7 @@ export class YouTubeEngine {
         this.recovering = false;
         if (failure instanceof SupersededError) return;
         void this.stop();
-        this.onFatal(current.videoId, describe(failure), failure instanceof UnplayableError);
+        this.onFatal(current.videoId, formatPlaybackError(failure), failure instanceof UnplayableError);
       });
   }
 
@@ -562,12 +643,41 @@ function isRefusal(error: shaka.util.Error): boolean {
   return error.code === shaka.util.Error.Code.HTTP_ERROR && error.data?.[0] === 'Server streaming error';
 }
 
-function describe(error: unknown): string {
+function isRefusalError(error: unknown): boolean {
+  return error instanceof shaka.util.Error && isRefusal(error);
+}
+
+/** Diagnostic summary for logs only; never includes loopback URLs, tokens, or signatures. */
+export function describePlaybackError(error: unknown): string {
   if (error instanceof shaka.util.Error) {
     const detail = error.data?.[1];
     const status = typeof detail === 'number' ? ` HTTP ${detail}` : detail instanceof Error ? ` (${detail.message})` : '';
-    const uri = typeof error.data?.[0] === 'string' ? ` ${error.data[0].slice(0, 80)}` : '';
+    const uri = typeof error.data?.[0] === 'string' ? ` [${sanitizePlaybackUri(error.data[0])}]` : '';
     return `Shaka ${error.code}${status}${uri}`;
   }
-  return error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  return sanitizeUiErrorMessage(message);
+}
+
+/** User-facing error copy without internal Shaka codes, loopback URLs, or proxy tokens. */
+export function formatPlaybackError(error: unknown): string {
+  if (error instanceof UnplayableError) return error.message;
+  if (error instanceof shaka.util.Error) {
+    const detail = error.data?.[1];
+    if (error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && (detail === 401 || detail === 403)) {
+      return `Stream blocked (HTTP ${detail})`;
+    }
+    if (error.code === shaka.util.Error.Code.TIMEOUT) {
+      return 'Stream timed out';
+    }
+    if (error.code === shaka.util.Error.Code.HTTP_ERROR) {
+      return 'Stream connection failed';
+    }
+    return 'Could not play this track';
+  }
+  return sanitizeUiErrorMessage(error instanceof Error ? error.message : String(error));
+}
+
+function describe(error: unknown): string {
+  return describePlaybackError(error);
 }

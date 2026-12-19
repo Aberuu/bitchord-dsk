@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.70.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.70.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.70.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.70.1%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.70.0`
-> **BitChord Desktop v1.70.0 is now available for Windows!**
-> Introducing standalone **BitChord Accounts & Cross-Device Cloud Sync** powered by Supabase (username/email sign-in, registration, 6-digit OTP reset, encrypted DPAPI vault storage, and bidirectional sync for custom albums, listening history, Smart AutoPlay taste memory, and app/audio preferences) alongside the native Rust/Tauri 2 playback engine.
+> ### 🎉 Release `v1.70.1`
+> **BitChord Desktop v1.70.1 is now available for Windows!**
+> Introducing standalone **BitChord Accounts & Cross-Device Cloud Sync** powered by Supabase alongside hardened YouTube `googlevideo.com` header stripping, mid-stream direct-to-SABR recovery, and sanitized accessible player error notices.
 
 ---
 
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.70.0`)
+## 🚦 Release & Feature Status (`v1.70.1`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -264,7 +264,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.70.0` (Current Release — Large Milestone / `Y` Bump)
+### `v1.70.1` (Current Release — `Z` Bump)
+- **YouTube Stream Proxy Header Hardening:** Stripped Chromium WebView client hints (`sec-ch-ua*`, `cookie`, `dnt`, `priority`) for non-web YouTube playback clients (`VISIONOS`, `IOS`, `ANDROID_VR`, `ANDROID`) and added dedicated `WEB_REMIX` origin rules plus secret-redacted 401/403 proxy refusal logging (`core-youtube/src/proxy.rs`).
+- **Direct-to-SABR Stream Recovery:** Updated `YouTubeEngine` to remember mid-stream HTTP 401/403 direct refusals per track and recover automatically over SABR streaming, while preserving real stream errors when falling back across clients (+ expanded `youtubeFallback.test.ts`).
+- **Sanitized Error Notices & LCD Polish:** Added `errorSanitizer.ts` to redact loopback proxy URLs, tokens, and raw Shaka codes from player UI error messages across `player.ts` and `engine.ts`, and enhanced `Lcd` error readout accessibility (`role="status"`, `aria-live`, `title`, `select-none`, + `Lcd.test.tsx`).
+
+### `v1.70.0` (Large Milestone / `Y` Bump)
 - **BitChord Accounts & Authentication:** Introduced standalone BitChord Accounts (`supabase/migrations/0001_bitchord_accounts_and_sync.sql`, `supabase/functions/bitchord-auth`, `accountStore.ts`, `supabaseClient.ts`) supporting account registration with live username availability checks, sign-in via `@username` or email, 6-digit OTP password reset, profile display name updates, and in-app password changes.
 - **Cross-Device Cloud Sync:** Added bidirectional cloud synchronization (`cloudSync.ts`, `customAlbumsDb.ts`, `tasteStore.ts`, `player.ts`, `ui.ts`, `statsApi`) across **Custom Albums** (including deletion tombstones), **Listening Stats**, **Smart AutoPlay Taste Memory**, and **Portable UI & Playback Settings** (theme, background style, layout, EQ, balance, quality, DSP toggles).
 - **Encrypted Vault Isolation & Desktop UI Integration:** Extended `core-auth` DPAPI storage (`vault.rs`) and `src-tauri` commands with isolated BitChord session persistence (`Save to PC` / temporary session promotion) and device identity tracking, alongside redesigned `QuickSignInModal`, `AccountButton`, `AppShell`, and `AccountIntegrationsPage` controls (+ unit tests across Rust & TypeScript).

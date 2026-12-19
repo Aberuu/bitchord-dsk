@@ -177,30 +177,38 @@ pub fn rewrite_request_headers(target: &Url, headers: &mut HeaderMap) {
     } else if host == "www.youtube.com" && path.starts_with("/youtubei/") {
         set_impersonation(headers, "https://www.youtube.com", true);
     } else if host == "googlevideo.com" || host.ends_with(".googlevideo.com") {
-        // Non-web YouTube app clients (VISIONOS, IOS, ANDROID_VR, ANDROID) fail mid-track with 403 if browser Origin/Referer are injected.
+        // Non-web YouTube app clients (VISIONOS, IOS, ANDROID_VR, ANDROID) fail with 403 if browser Origin/Referer or WebView hints leak.
         let client_tag = target
             .query_pairs()
             .find(|(k, _)| k == "c")
             .map(|(_, v)| v.to_ascii_uppercase());
         match client_tag.as_deref() {
-            Some("VISIONOS") => {}
+            Some("VISIONOS") => {
+                strip_browser_fingerprint_headers(headers);
+            }
             Some("IOS") => {
+                strip_browser_fingerprint_headers(headers);
                 headers.insert(
                     "user-agent",
                     HeaderValue::from_static("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"),
                 );
             }
             Some("ANDROID_VR") => {
+                strip_browser_fingerprint_headers(headers);
                 headers.insert(
                     "user-agent",
                     HeaderValue::from_static("com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
                 );
             }
             Some("ANDROID") => {
+                strip_browser_fingerprint_headers(headers);
                 headers.insert(
                     "user-agent",
                     HeaderValue::from_static("com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"),
                 );
+            }
+            Some("WEB_REMIX") => {
+                set_impersonation(headers, "https://music.youtube.com", false);
             }
             _ => {
                 set_impersonation(headers, "https://www.youtube.com", false);
@@ -209,6 +217,33 @@ pub fn rewrite_request_headers(target: &Url, headers: &mut HeaderMap) {
     } else if host == "music.apple.com" || host == "amp-api.music.apple.com" {
         set_impersonation(headers, "https://music.apple.com", false);
     }
+}
+
+fn strip_browser_fingerprint_headers(headers: &mut HeaderMap) {
+    for name in [
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "sec-ch-ua-full-version-list",
+        "sec-ch-ua-arch",
+        "sec-ch-ua-bitness",
+        "sec-ch-ua-model",
+        "cookie",
+        "dnt",
+        "priority",
+    ] {
+        headers.remove(name);
+    }
+}
+
+fn format_upstream_refusal_target(target: &Url) -> String {
+    let host = target.host_str().unwrap_or("unknown");
+    let client = target
+        .query_pairs()
+        .find(|(k, _)| k == "c")
+        .map(|(_, v)| v.to_ascii_uppercase())
+        .unwrap_or_else(|| "unknown".to_string());
+    format!("host={host} c={client}")
 }
 
 fn set_impersonation(headers: &mut HeaderMap, origin: &'static str, with_x_origin: bool) {
@@ -323,6 +358,7 @@ async fn handle_proxy(
         }
     }
 
+    let target_log = format_upstream_refusal_target(&target);
     let mut req = state.http.request(req_method, target).headers(forward_headers);
     if !body_bytes.is_empty() {
         req = req.body(body_bytes);
@@ -338,6 +374,12 @@ async fn handle_proxy(
     };
 
     let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        tracing::warn!(
+            "Loopback proxy upstream returned {} ({target_log})",
+            status.as_u16()
+        );
+    }
     let mut out_headers = HeaderMap::new();
     for (k, v) in upstream.headers() {
         let lower = k.as_str().to_lowercase();
@@ -671,25 +713,70 @@ mod tests {
     use axum::routing::get;
 
     #[test]
-    fn visionos_rule_strips_origin_and_referer() {
+    fn visionos_rule_strips_origin_referer_and_browser_hints() {
         let url = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?itag=251&c=VISIONOS")
             .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("origin", HeaderValue::from_static("http://localhost:5173"));
         headers.insert("referer", HeaderValue::from_static("http://localhost:5173/"));
+        headers.insert("sec-ch-ua", HeaderValue::from_static("\"Chromium\";v=\"135\""));
+        headers.insert("sec-ch-ua-mobile", HeaderValue::from_static("?0"));
+        headers.insert("sec-ch-ua-platform", HeaderValue::from_static("\"Windows\""));
+        headers.insert("sec-ch-ua-full-version-list", HeaderValue::from_static("135.0.0.0"));
+        headers.insert("sec-ch-ua-arch", HeaderValue::from_static("\"x86\""));
+        headers.insert("sec-ch-ua-bitness", HeaderValue::from_static("\"64\""));
+        headers.insert("sec-ch-ua-model", HeaderValue::from_static("\"\""));
+        headers.insert("cookie", HeaderValue::from_static("SID=secret"));
+        headers.insert("dnt", HeaderValue::from_static("1"));
+        headers.insert("priority", HeaderValue::from_static("u=1, i"));
         rewrite_request_headers(&url, &mut headers);
-        assert!(headers.get("origin").is_none());
-        assert!(headers.get("referer").is_none());
+        for name in [
+            "origin",
+            "referer",
+            "sec-ch-ua",
+            "sec-ch-ua-mobile",
+            "sec-ch-ua-platform",
+            "sec-ch-ua-full-version-list",
+            "sec-ch-ua-arch",
+            "sec-ch-ua-bitness",
+            "sec-ch-ua-model",
+            "cookie",
+            "dnt",
+            "priority",
+        ] {
+            assert!(headers.get(name).is_none(), "expected header stripped: {name}");
+        }
     }
 
     #[test]
-    fn non_visionos_googlevideo_sets_youtube_origin() {
-        let url = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?itag=251&c=WEB_REMIX")
-            .unwrap();
-        let mut headers = HeaderMap::new();
-        rewrite_request_headers(&url, &mut headers);
-        assert_eq!(headers.get("origin").unwrap(), "https://www.youtube.com");
-        assert_eq!(headers.get("referer").unwrap(), "https://www.youtube.com/");
+    fn web_remix_and_web_googlevideo_set_expected_origins() {
+        let remix_url =
+            Url::parse("https://rr1---sn.googlevideo.com/videoplayback?itag=251&c=WEB_REMIX")
+                .unwrap();
+        let mut remix_headers = HeaderMap::new();
+        rewrite_request_headers(&remix_url, &mut remix_headers);
+        assert_eq!(remix_headers.get("origin").unwrap(), "https://music.youtube.com");
+        assert_eq!(remix_headers.get("referer").unwrap(), "https://music.youtube.com/");
+
+        let web_url =
+            Url::parse("https://rr1---sn.googlevideo.com/videoplayback?itag=251&c=WEB").unwrap();
+        let mut web_headers = HeaderMap::new();
+        rewrite_request_headers(&web_url, &mut web_headers);
+        assert_eq!(web_headers.get("origin").unwrap(), "https://www.youtube.com");
+        assert_eq!(web_headers.get("referer").unwrap(), "https://www.youtube.com/");
+    }
+
+    #[test]
+    fn refusal_log_target_redacts_query_secrets() {
+        let url = Url::parse(
+            "https://rr5---sn.googlevideo.com/videoplayback?c=VISIONOS&sig=TOPSECRET&pot=POTSECRET&lsig=LSIGSECRET",
+        )
+        .unwrap();
+        let summary = format_upstream_refusal_target(&url);
+        assert_eq!(summary, "host=rr5---sn.googlevideo.com c=VISIONOS");
+        assert!(!summary.contains("TOPSECRET"));
+        assert!(!summary.contains("POTSECRET"));
+        assert!(!summary.contains("LSIGSECRET"));
     }
 
     #[test]
@@ -706,9 +793,17 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert("origin", HeaderValue::from_static("http://localhost:5173"));
             headers.insert("referer", HeaderValue::from_static("http://localhost:5173/"));
+            headers.insert("sec-ch-ua", HeaderValue::from_static("\"Chromium\";v=\"135\""));
+            headers.insert("cookie", HeaderValue::from_static("SID=secret"));
+            headers.insert("dnt", HeaderValue::from_static("1"));
+            headers.insert("priority", HeaderValue::from_static("u=1, i"));
             rewrite_request_headers(&url, &mut headers);
             assert!(headers.get("origin").is_none());
             assert!(headers.get("referer").is_none());
+            assert!(headers.get("sec-ch-ua").is_none());
+            assert!(headers.get("cookie").is_none());
+            assert!(headers.get("dnt").is_none());
+            assert!(headers.get("priority").is_none());
             let ua = headers.get("user-agent").unwrap().to_str().unwrap();
             assert!(ua.contains(expected_ua_part), "unexpected UA for {client}: {ua}");
         }
