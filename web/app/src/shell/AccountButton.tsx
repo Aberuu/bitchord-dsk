@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronsUpDown, RefreshCw, Settings, User } from 'lucide-react';
+import { ArrowUpRight, ChevronsUpDown, LogIn, RefreshCw, Settings, User } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useBitChordAccount } from '@/account/accountStore';
 import { syncBitChordCloud } from '@/account/cloudSync';
+import { useYtLinkStore } from '@/account/ytLinkSync';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
 import { useRefreshYtAuth, useSelectChannel, useSetConnected, useYtAuth, ytAuthQueryKey } from '@/extension/useYtAuth';
@@ -43,6 +44,7 @@ function formatSyncTime(ms: number | null): string {
 export function AccountButton({ compact = false }: { compact?: boolean }) {
   const status = useYtAuth();
   const bcAccount = useBitChordAccount();
+  const ytLink = useYtLinkStore();
   const select = useSelectChannel();
   const connect = useSetConnected();
   const refresh = useRefreshYtAuth();
@@ -134,7 +136,7 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
               Account &amp; Sync Settings
             </MenuItem>
 
-            {ytReady?.signedIn && ytReady.active && (
+            {ytReady?.signedIn && ytReady.active ? (
               <>
                 <MenuSeparator />
                 {ytReady.accounts.map((account) => (
@@ -157,7 +159,24 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
                   </div>
                 ))}
               </>
-            )}
+            ) : desktop ? (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  icon={<LogIn size={14} aria-hidden="true" />}
+                  onSelect={() => {
+                    close();
+                    void ytLink.beginInteractiveYouTubeConnect(
+                      bcAccount.persistence === 'persistent',
+                    );
+                  }}
+                >
+                  {ytLink.cloudLinked && ytLink.linkError
+                    ? 'Reconnect YouTube Music'
+                    : 'Connect YouTube Music'}
+                </MenuItem>
+              </>
+            ) : null}
 
             <MenuSeparator />
             {isTemp && (

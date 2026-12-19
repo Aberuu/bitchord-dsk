@@ -323,6 +323,85 @@ pub async fn open_yt_sign_in(keep_signed_in: Option<bool>, app: AppHandle) -> Re
     open_youtube_login(&app, keep_signed_in.unwrap_or(true)).map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtExportedSession {
+    pub cookie_header: String,
+    pub selected_channel_id: Option<String>,
+}
+
+fn has_yt_signing_cookie(cookie_header: &str) -> bool {
+    cookie_header.split(';').any(|part| {
+        let Some((name, val)) = part.split_once('=') else {
+            return false;
+        };
+        let n = name.trim();
+        !val.trim().is_empty()
+            && matches!(n, "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID")
+    })
+}
+
+#[tauri::command]
+pub fn yt_export_session_payload(state: State<'_, AppState>) -> Option<YtExportedSession> {
+    let snap = state.vault.snapshot();
+    let cookie = snap
+        .yt_cookie_header
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty() && has_yt_signing_cookie(c))?;
+    Some(YtExportedSession {
+        cookie_header: cookie,
+        selected_channel_id: snap.yt_selected_channel_id,
+    })
+}
+
+#[tauri::command]
+pub async fn yt_import_session_payload(
+    cookie_header: String,
+    selected_channel_id: Option<String>,
+    keep_signed_in: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<YtAuthState, String> {
+    let trimmed = cookie_header.trim().to_string();
+    if trimmed.is_empty() || !has_yt_signing_cookie(&trimmed) {
+        return Err("Synced YouTube Music session is missing signing cookies.".to_string());
+    }
+
+    let prev_data = state.vault.snapshot();
+    let prev_eph = state.vault.ephemeral_snapshot();
+
+    state
+        .yt_auth
+        .save_session(
+            Some(trimmed),
+            selected_channel_id,
+            keep_signed_in,
+            "bitchord_cloud",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let auth = state.yt_auth.auth_state(true).await;
+    if !auth.signed_in {
+        state.vault.restore_ephemeral(prev_eph);
+        if keep_signed_in {
+            let _ = state.vault.update(|d| {
+                d.yt_cookie_header = prev_data.yt_cookie_header;
+                d.yt_connected = prev_data.yt_connected;
+                d.yt_selected_channel_id = prev_data.yt_selected_channel_id;
+            });
+        }
+        state.yt_auth.invalidate_cache();
+        return Err(auth.problem.unwrap_or_else(|| {
+            "Google rejected the synced YouTube Music session. Reconnect YouTube Music on this PC."
+                .to_string()
+        }));
+    }
+
+    let _ = app.emit("bridge://event", json!({ "event": "yt.authState", "data": auth }));
+    let _ = app.emit("auth://session-meta-changed", json!({}));
+    Ok(auth)
+}
+
 #[tauri::command]
 pub async fn sign_out_yt(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.yt_auth.sign_out().map_err(|e| e.to_string())?;

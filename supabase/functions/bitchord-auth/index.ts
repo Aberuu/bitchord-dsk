@@ -9,6 +9,100 @@ const CORS_HEADERS = {
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,24}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LEN = 8;
+const MAX_COOKIE_HEADER_BYTES = 16_384;
+const MIN_LINK_SECRET_LEN = 16;
+
+interface LinkedYouTubePayload {
+  cookieHeader: string;
+  channelId: string | null;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function hasYtSigningCookie(cookieHeader: string): boolean {
+  return cookieHeader.split(";").some((part) => {
+    const eq = part.indexOf("=");
+    if (eq <= 0) return false;
+    const name = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    return (
+      val.length > 0 &&
+      (name === "SAPISID" || name === "__Secure-3PAPISID" || name === "__Secure-1PAPISID")
+    );
+  });
+}
+
+async function getLinkedEncryptionKey(): Promise<CryptoKey> {
+  const raw = (Deno.env.get("YT_LINK_ENC_KEY") ?? "").trim();
+  if (raw.length < MIN_LINK_SECRET_LEN) {
+    throw new Error("YT_LINK_ENC_KEY is not configured on bitchord-auth.");
+  }
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function encryptLinkedPayload(
+  payload: LinkedYouTubePayload,
+): Promise<{ ciphertextB64: string; ivB64: string }> {
+  const key = await getLinkedEncryptionKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(JSON.stringify(payload));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+  return {
+    ciphertextB64: toBase64(new Uint8Array(encrypted)),
+    ivB64: toBase64(iv),
+  };
+}
+
+async function decryptLinkedPayload(
+  ciphertextB64: string,
+  ivB64: string,
+): Promise<LinkedYouTubePayload> {
+  const key = await getLinkedEncryptionKey();
+  const iv = fromBase64(ivB64);
+  const cipherBytes = fromBase64(ciphertextB64);
+  const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipherBytes);
+  const parsed = JSON.parse(new TextDecoder().decode(decrypted)) as Partial<LinkedYouTubePayload>;
+  if (typeof parsed.cookieHeader !== "string" || !hasYtSigningCookie(parsed.cookieHeader)) {
+    throw new Error("Stored YouTube session payload is invalid.");
+  }
+  return {
+    cookieHeader: parsed.cookieHeader,
+    channelId: typeof parsed.channelId === "string" ? parsed.channelId : null,
+  };
+}
+
+async function requireAuthenticatedUser(
+  req: Request,
+  adminClient: SupabaseClient,
+): Promise<{ id: string } | null> {
+  const authHeader = req.headers.get("authorization") ?? "";
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const token = match?.[1]?.trim() ?? "";
+  const anonKey =
+    Deno.env.get("SUPABASE_ANON_KEY") ??
+    Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ??
+    "";
+  if (!token || token === anonKey) return null;
+  const { data, error } = await adminClient.auth.getUser(token);
+  if (error || !data?.user?.id) return null;
+  return { id: data.user.id };
+}
 
 interface ProfileRow {
   user_id: string;
@@ -401,6 +495,141 @@ Deno.serve(async (req: Request) => {
       session: formatSession(signInData.session),
       profile: formatProfile(profile, resolved.email),
     });
+  }
+
+  if (action === "yt-link-status") {
+    const user = await requireAuthenticatedUser(req, adminClient);
+    if (!user) return errorResponse("Sign in to your BitChord account first.", 401);
+
+    const { data, error } = await adminClient
+      .from("user_linked_services")
+      .select("channel_id, account_label, updated_at")
+      .eq("user_id", user.id)
+      .eq("provider", "youtube")
+      .maybeSingle();
+    if (error) {
+      return errorResponse("Could not read YouTube link status.", 500);
+    }
+    return jsonResponse({
+      linked: Boolean(data),
+      accountLabel: (data?.account_label as string | null) ?? null,
+      channelId: (data?.channel_id as string | null) ?? null,
+      updatedAt: (data?.updated_at as string | null) ?? null,
+    });
+  }
+
+  if (action === "yt-link-save") {
+    const user = await requireAuthenticatedUser(req, adminClient);
+    if (!user) return errorResponse("Sign in to your BitChord account first.", 401);
+
+    const rawCookie = typeof body.cookieHeader === "string" ? body.cookieHeader.trim() : "";
+    const byteLen = new TextEncoder().encode(rawCookie).byteLength;
+    if (!rawCookie || byteLen > MAX_COOKIE_HEADER_BYTES || !hasYtSigningCookie(rawCookie)) {
+      return errorResponse("Valid YouTube Music session cookies are required.", 400);
+    }
+
+    const channelId =
+      typeof body.channelId === "string" && body.channelId.trim()
+        ? body.channelId.trim().slice(0, 128)
+        : null;
+    const accountLabel =
+      typeof body.accountLabel === "string" && body.accountLabel.trim()
+        ? body.accountLabel.trim().slice(0, 120)
+        : null;
+
+    let encrypted: { ciphertextB64: string; ivB64: string };
+    try {
+      encrypted = await encryptLinkedPayload({ cookieHeader: rawCookie, channelId });
+    } catch (err) {
+      return errorResponse(
+        err instanceof Error ? err.message : "Encryption secret is unavailable.",
+        500,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const { error } = await adminClient.from("user_linked_services").upsert(
+      {
+        user_id: user.id,
+        provider: "youtube",
+        ciphertext_b64: encrypted.ciphertextB64,
+        iv_b64: encrypted.ivB64,
+        key_version: 1,
+        channel_id: channelId,
+        account_label: accountLabel,
+        updated_at: nowIso,
+      },
+      { onConflict: "user_id,provider" },
+    );
+    if (error) {
+      return errorResponse("Could not save encrypted YouTube link.", 500);
+    }
+
+    return jsonResponse({
+      ok: true,
+      linked: true,
+      accountLabel,
+      channelId,
+      updatedAt: nowIso,
+    });
+  }
+
+  if (action === "yt-link-get") {
+    const user = await requireAuthenticatedUser(req, adminClient);
+    if (!user) return errorResponse("Sign in to your BitChord account first.", 401);
+
+    const { data, error } = await adminClient
+      .from("user_linked_services")
+      .select("ciphertext_b64, iv_b64, channel_id, account_label, updated_at")
+      .eq("user_id", user.id)
+      .eq("provider", "youtube")
+      .maybeSingle();
+    if (error) {
+      return errorResponse("Could not read linked YouTube session.", 500);
+    }
+    if (!data) {
+      return jsonResponse({
+        linked: false,
+        cookieHeader: null,
+        channelId: null,
+        accountLabel: null,
+        updatedAt: null,
+      });
+    }
+
+    try {
+      const decrypted = await decryptLinkedPayload(
+        data.ciphertext_b64 as string,
+        data.iv_b64 as string,
+      );
+      return jsonResponse({
+        linked: true,
+        cookieHeader: decrypted.cookieHeader,
+        channelId: decrypted.channelId ?? ((data.channel_id as string | null) ?? null),
+        accountLabel: (data.account_label as string | null) ?? null,
+        updatedAt: (data.updated_at as string | null) ?? null,
+      });
+    } catch {
+      return errorResponse(
+        "Could not decrypt linked YouTube session. Reconnect YouTube Music and sync again.",
+        500,
+      );
+    }
+  }
+
+  if (action === "yt-link-delete") {
+    const user = await requireAuthenticatedUser(req, adminClient);
+    if (!user) return errorResponse("Sign in to your BitChord account first.", 401);
+
+    const { error } = await adminClient
+      .from("user_linked_services")
+      .delete()
+      .eq("user_id", user.id)
+      .eq("provider", "youtube");
+    if (error) {
+      return errorResponse("Could not unlink YouTube Music from cloud.", 500);
+    }
+    return jsonResponse({ ok: true, linked: false });
   }
 
   return errorResponse("Unsupported auth action.", 400);

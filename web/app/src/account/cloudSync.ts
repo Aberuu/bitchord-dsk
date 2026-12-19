@@ -27,6 +27,7 @@ import {
 } from '@/state/ui';
 import { useBitChordAccount } from './accountStore';
 import { createBitChordSupabaseClient } from './supabaseClient';
+import { useYtLinkStore } from './ytLinkSync';
 
 export interface RemoteCustomAlbumRow {
   user_id?: string;
@@ -562,9 +563,15 @@ export function useBitChordCloudSync(): void {
   }, []);
 
   useEffect(() => {
-    if (status !== 'signed_in' || !userId) return;
+    if (status !== 'signed_in' || !userId) {
+      if (status === 'signed_out') {
+        useYtLinkStore.getState().clearLinkStateOnSignOut();
+      }
+      return;
+    }
 
     void syncBitChordCloud();
+    void useYtLinkStore.getState().syncCloudYouTubeOnSignIn();
 
     let debounceTimer: number | null = null;
     const scheduleSync = () => {
@@ -575,6 +582,19 @@ export function useBitChordCloudSync(): void {
         void syncBitChordCloud();
       }, DEBOUNCE_SYNC_MS);
     };
+
+    let unlistenYtMeta: (() => void) | undefined;
+    let ytMetaActive = true;
+    if (isTauriDesktop()) {
+      void desktopApi
+        .onSessionMetaChanged(() => {
+          if (ytMetaActive) void useYtLinkStore.getState().handleLocalSessionMetaChanged();
+        })
+        .then((fn) => {
+          if (ytMetaActive) unlistenYtMeta = fn;
+          else fn();
+        });
+    }
 
     const unsubAlbums = useCustomAlbums.subscribe((state, prev) => {
       if (state.albums !== prev.albums && state.loaded) {
@@ -634,6 +654,8 @@ export function useBitChordCloudSync(): void {
     }, PERIODIC_SYNC_MS);
 
     return () => {
+      ytMetaActive = false;
+      unlistenYtMeta?.();
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       window.clearInterval(periodicTimer);
       unsubAlbums();

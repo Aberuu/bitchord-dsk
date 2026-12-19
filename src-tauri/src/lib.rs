@@ -294,6 +294,8 @@ pub fn run() {
             commands::bridge_call,
             commands::open_yt_sign_in,
             commands::sign_out_yt,
+            commands::yt_export_session_payload,
+            commands::yt_import_session_payload,
             commands::auth_get_session_meta,
             commands::auth_set_skip_sign_in_prompt,
             commands::auth_promote_temporary_session,

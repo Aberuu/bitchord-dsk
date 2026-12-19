@@ -52,10 +52,20 @@ export type BitChordAuthActionPayload =
       identifier: string;
       token: string;
       newPassword: string;
-    };
+    }
+  | { action: 'yt-link-status' }
+  | {
+      action: 'yt-link-save';
+      cookieHeader: string;
+      channelId?: string | null;
+      accountLabel?: string | null;
+    }
+  | { action: 'yt-link-get' }
+  | { action: 'yt-link-delete' };
 
 export async function invokeBitChordAuth<TResponse>(
   payload: BitChordAuthActionPayload,
+  accessToken?: string,
 ): Promise<TResponse> {
   const endpoint = `${config.supabaseUrl.replace(/\/+$/, '')}/functions/v1/bitchord-auth`;
   let response: Response;
@@ -64,7 +74,7 @@ export async function invokeBitChordAuth<TResponse>(
       method: 'POST',
       headers: {
         apikey: config.supabasePublishableKey,
-        Authorization: `Bearer ${config.supabasePublishableKey}`,
+        Authorization: `Bearer ${accessToken ?? config.supabasePublishableKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),

@@ -14,8 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { SiYoutubemusic } from 'react-icons/si';
 import { useBitChordAccount } from '@/account/accountStore';
 import { syncBitChordCloud } from '@/account/cloudSync';
+import { useYtLinkStore } from '@/account/ytLinkSync';
 import {
   isValidEmailFormat,
   isValidUsernameFormat,
@@ -34,6 +36,7 @@ import { useUi, type QuickSignInInitialView } from '@/state/ui';
 
 type SignInTab = 'account' | 'code' | 'qr';
 type AccountSubView = QuickSignInInitialView;
+type ModalAccountView = AccountSubView | 'connect-yt';
 
 const PREVIEW_HASH = '#preview-quick-signin';
 
@@ -228,9 +231,10 @@ function QuickSignInModalContent({
   const loginAccount = useBitChordAccount((s) => s.login);
   const requestReset = useBitChordAccount((s) => s.requestPasswordReset);
   const verifyReset = useBitChordAccount((s) => s.verifyPasswordReset);
+  const signedInUsername = useBitChordAccount((s) => s.session?.username ?? '');
 
   const [tab, setTab] = useState<SignInTab>('account');
-  const [accountView, setAccountView] = useState<AccountSubView>(initialAccountView);
+  const [accountView, setAccountView] = useState<ModalAccountView>(initialAccountView);
   const [keepSignedIn, setKeepSignedIn] = useState(true);
 
   // BitChord Account Sign-In state
@@ -426,6 +430,32 @@ function QuickSignInModalContent({
     setAccountView(nextView);
   };
 
+  const closeModal = useCallback(() => {
+    stopCamera();
+    if (previewMode) {
+      if (window.location.hash === PREVIEW_HASH) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      onExitPreview();
+    }
+    setOpen(false);
+  }, [previewMode, onExitPreview, setOpen, stopCamera]);
+
+  const finishBitChordAuth = useCallback(async () => {
+    void syncBitChordCloud();
+    if (desktop && !previewMode) {
+      const res = await useYtLinkStore.getState().syncCloudYouTubeOnSignIn();
+      if (!res.ytSignedIn) {
+        setActionError(null);
+        setStatusNotice(null);
+        setTab('account');
+        setAccountView('connect-yt');
+        return;
+      }
+    }
+    closeModal();
+  }, [desktop, previewMode, closeModal]);
+
   const handleBitChordSignIn = async (ev: React.FormEvent) => {
     ev.preventDefault();
     setActionError(null);
@@ -445,8 +475,7 @@ function QuickSignInModalContent({
         password: signInPassword,
         keepSignedIn,
       });
-      void syncBitChordCloud();
-      setOpen(false);
+      await finishBitChordAuth();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -488,8 +517,7 @@ function QuickSignInModalContent({
         password: regPassword,
         keepSignedIn,
       });
-      void syncBitChordCloud();
-      setOpen(false);
+      await finishBitChordAuth();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not create account.');
     } finally {
@@ -549,8 +577,7 @@ function QuickSignInModalContent({
         newPassword: resetNewPassword,
         keepSignedIn,
       });
-      void syncBitChordCloud();
-      setOpen(false);
+      await finishBitChordAuth();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Invalid or expired 6-digit code.');
     } finally {
@@ -641,8 +668,8 @@ function QuickSignInModalContent({
     }
     setGoogleOpening(true);
     try {
-      await desktopApi.openYtSignIn(keepSignedIn);
-      setOpen(false);
+      await useYtLinkStore.getState().beginInteractiveYouTubeConnect(keepSignedIn);
+      closeModal();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to open Google sign-in window.');
     } finally {
@@ -670,8 +697,11 @@ function QuickSignInModalContent({
     }
   };
 
-  const headerTitle =
-    tab === 'account'
+  const isConnectYt = tab === 'account' && accountView === 'connect-yt';
+
+  const headerTitle = isConnectYt
+    ? 'Connect YouTube Music?'
+    : tab === 'account'
       ? accountView === 'register'
         ? 'Create BitChord Account'
         : accountView === 'reset'
@@ -679,8 +709,9 @@ function QuickSignInModalContent({
           : 'Sign in to BitChord'
       : 'Sign in to BitChord';
 
-  const headerSubtitle =
-    tab === 'account'
+  const headerSubtitle = isConnectYt
+    ? 'Link YouTube Music so your library, playlists, and recommendations stay synced.'
+    : tab === 'account'
       ? accountView === 'register'
         ? 'Sync albums, stats, Smart AutoPlay, and settings across any device.'
         : accountView === 'reset'
@@ -725,7 +756,7 @@ function QuickSignInModalContent({
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto px-5 py-3">
-          {desktop && (
+          {desktop && !isConnectYt && (
             <div
               role="tablist"
               aria-label="Sign-in methods"
@@ -1261,6 +1292,47 @@ function QuickSignInModalContent({
             </div>
           )}
 
+          {isConnectYt && (
+            <div
+              role="region"
+              aria-label="Connect YouTube Music"
+              className="space-y-4 rounded-[16px] border border-(--labelDivider) bg-quinary/60 p-4"
+            >
+              <div className="flex items-start gap-3">
+                <span className="inline-grid size-10 flex-none place-items-center rounded-[12px] bg-white text-[#ff0033] shadow-xs">
+                  <SiYoutubemusic size={22} aria-hidden="true" />
+                </span>
+                <p className="type-callout text-secondary">
+                  Sign in to Google once so your YouTube Music library, playlists, and
+                  recommendations sync with{' '}
+                  <span className="font-semibold text-primary">
+                    {signedInUsername ? `@${signedInUsername}` : 'your account'}
+                  </span>{' '}
+                  across your devices.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={googleOpening}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-pill bg-key-bg px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                >
+                  <SiYoutubemusic size={16} aria-hidden="true" />
+                  <span>{googleOpening ? 'Opening Google Sign-In...' : 'Connect YouTube Music'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={googleOpening}
+                  onClick={closeModal}
+                  className="flex min-h-[44px] w-full items-center justify-center rounded-pill border border-(--labelDivider) bg-quaternary px-4 text-[14px] font-medium text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-60"
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+
           {statusNotice && (
             <p role="status" className="px-1 type-footnote text-green">
               {statusNotice}
@@ -1273,28 +1345,30 @@ function QuickSignInModalContent({
             </p>
           )}
 
-          <label className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-[12px] border border-(--labelDivider) bg-quinary/50 px-3.5 py-2.5 text-left transition-colors hover:bg-quinary">
-            <input
-              type="checkbox"
-              checked={keepSignedIn}
-              onChange={(ev) => setKeepSignedIn(ev.target.checked)}
-              className="mt-0.5 size-4 flex-none cursor-pointer accent-key"
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block text-[13px] font-semibold text-primary">
-                Keep me signed in
+          {!isConnectYt && (
+            <label className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-[12px] border border-(--labelDivider) bg-quinary/50 px-3.5 py-2.5 text-left transition-colors hover:bg-quinary">
+              <input
+                type="checkbox"
+                checked={keepSignedIn}
+                onChange={(ev) => setKeepSignedIn(ev.target.checked)}
+                className="mt-0.5 size-4 flex-none cursor-pointer accent-key"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-semibold text-primary">
+                  Keep me signed in
+                </span>
+                <span className="block type-caption-1 text-secondary">
+                  {keepSignedIn
+                    ? desktop
+                      ? 'Saved encrypted on this PC across app restarts.'
+                      : 'Stay signed in on this browser across refreshes.'
+                    : 'Held in memory only and cleared when you close BitChord.'}
+                </span>
               </span>
-              <span className="block type-caption-1 text-secondary">
-                {keepSignedIn
-                  ? desktop
-                    ? 'Saved encrypted on this PC across app restarts.'
-                    : 'Stay signed in on this browser across refreshes.'
-                  : 'Held in memory only and cleared when you close BitChord.'}
-              </span>
-            </span>
-          </label>
+            </label>
+          )}
 
-          {desktop && (
+          {desktop && !isConnectYt && (
             <button
               type="button"
               disabled={googleOpening || signingIn}
@@ -1312,22 +1386,24 @@ function QuickSignInModalContent({
         </div>
 
         {/* Bottom dismissal bar: Remind me later vs Continue without signing in */}
-        <div className="grid grid-cols-1 border-t border-(--labelDivider) sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={dismissRemindLater}
-            className="flex min-h-[44px] w-full items-center justify-center px-4 text-[14px] font-medium text-primary transition-colors hover:bg-primary/8"
-          >
-            Remind me later
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleContinueWithoutSigningIn()}
-            className="flex min-h-[44px] w-full items-center justify-center border-t border-(--labelDivider) px-4 text-[14px] font-normal text-secondary transition-colors hover:bg-primary/8 hover:text-primary sm:border-t-0 sm:border-l"
-          >
-            Continue without signing in
-          </button>
-        </div>
+        {!isConnectYt && (
+          <div className="grid grid-cols-1 border-t border-(--labelDivider) sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={dismissRemindLater}
+              className="flex min-h-[44px] w-full items-center justify-center px-4 text-[14px] font-medium text-primary transition-colors hover:bg-primary/8"
+            >
+              Remind me later
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleContinueWithoutSigningIn()}
+              className="flex min-h-[44px] w-full items-center justify-center border-t border-(--labelDivider) px-4 text-[14px] font-normal text-secondary transition-colors hover:bg-primary/8 hover:text-primary sm:border-t-0 sm:border-l"
+            >
+              Continue without signing in
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

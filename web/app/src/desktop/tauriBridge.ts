@@ -108,6 +108,11 @@ export interface PairSignInResult {
   persistence: DesktopSessionPersistence;
 }
 
+export interface YtExportedSession {
+  cookieHeader: string;
+  selectedChannelId: string | null;
+}
+
 export interface BitChordAccountSession {
   userId: string;
   username: string;
@@ -648,6 +653,18 @@ export const desktopApi = {
   openYtSignIn: (keepSignedIn?: boolean) =>
     invoke<void>('open_yt_sign_in', keepSignedIn === undefined ? {} : { keepSignedIn }),
   signOutYt: () => invoke<void>('sign_out_yt'),
+  ytExportSessionPayload: () =>
+    invoke<YtExportedSession | null>('yt_export_session_payload'),
+  ytImportSessionPayload: (
+    cookieHeader: string,
+    selectedChannelId: string | null,
+    keepSignedIn: boolean,
+  ) =>
+    invoke<ResultOf<'yt.authState'>>('yt_import_session_payload', {
+      cookieHeader,
+      selectedChannelId,
+      keepSignedIn,
+    }),
   authGetSessionMeta: () => invoke<DesktopSessionMeta>('auth_get_session_meta'),
   authSetSkipSignInPrompt: (skip: boolean) =>
     invoke<DesktopSessionMeta>('auth_set_skip_sign_in_prompt', { skip }),

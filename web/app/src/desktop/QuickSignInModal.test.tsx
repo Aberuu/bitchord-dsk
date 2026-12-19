@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useBitChordAccount } from '@/account/accountStore';
+import { useYtLinkStore } from '@/account/ytLinkSync';
 import { desktopApi, type DesktopSessionMeta } from '@/desktop/tauriBridge';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { ytAuthQueryKey } from '@/extension/useYtAuth';
@@ -76,6 +77,7 @@ describe('QuickSignInModal', () => {
       quickSignInRemindedThisRun: false,
       mandatoryUpdateLocked: false,
     });
+    useYtLinkStore.getState().clearLinkStateOnSignOut();
     vi.spyOn(desktopApi, 'onSessionMetaChanged').mockResolvedValue(() => {});
   });
 
@@ -200,6 +202,107 @@ describe('QuickSignInModal', () => {
       password: 'MySecretPass1',
       keepSignedIn: true,
     });
+    expect(host.textContent).toContain('Connect YouTube Music?');
+    const laterBtn = Array.from(host.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Later',
+    ) as HTMLButtonElement;
+    expect(laterBtn).toBeDefined();
+    await act(async () => {
+      laterBtn.click();
+    });
+    expect(useUi.getState().quickSignInOpen).toBe(false);
+  });
+
+  it('starts interactive YouTube Music connect from the post-login prompt and closes immediately when cloud sync restores a session', async () => {
+    vi.spyOn(useBitChordAccount.getState(), 'login').mockImplementation(async () => {
+      const session = {
+        userId: 'usr-1',
+        username: 'aberuu',
+        email: 'aberuu@example.com',
+        displayName: 'Aberuu',
+        avatarUrl: null,
+        accessToken: 'jwt',
+        refreshToken: 'ref',
+        expiresAt: 1_900_000_000,
+      };
+      useBitChordAccount.setState({ status: 'signed_in', session, persistence: 'persistent' });
+      return session;
+    });
+    const syncSpy = vi
+      .spyOn(useYtLinkStore.getState(), 'syncCloudYouTubeOnSignIn')
+      .mockResolvedValueOnce({ restored: false, ytSignedIn: false })
+      .mockResolvedValueOnce({ restored: true, ytSignedIn: true });
+    const connectSpy = vi
+      .spyOn(useYtLinkStore.getState(), 'beginInteractiveYouTubeConnect')
+      .mockResolvedValue(undefined);
+
+    useUi.setState({ quickSignInOpen: true });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <QuickSignInModal
+            forceDesktop
+            initialSessionMeta={{ persistence: 'signed_out', source: null, skipSignInPrompt: true }}
+          />
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      setControlValue(host.querySelector('#bc-signin-id') as HTMLInputElement, 'aberuu');
+      setControlValue(host.querySelector('#bc-signin-pw') as HTMLInputElement, 'MySecretPass1');
+    });
+    await act(async () => {
+      (
+        Array.from(host.querySelectorAll('button')).find(
+          (b) => b.getAttribute('type') === 'submit' && b.textContent?.includes('Sign In'),
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('Connect YouTube Music?');
+    expect(host.textContent).toContain('@aberuu');
+    expect(host.querySelector('[role="tablist"]')).toBeNull();
+
+    const connectBtn = Array.from(host.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Connect YouTube Music',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      connectBtn.click();
+    });
+
+    expect(connectSpy).toHaveBeenCalledWith(true);
+    expect(useUi.getState().quickSignInOpen).toBe(false);
+
+    // Second sign-in where cloud restore succeeds skips the prompt and closes directly.
+    useBitChordAccount.setState({ status: 'signed_out', session: null, persistence: 'signed_out' });
+    useUi.setState({ quickSignInOpen: true, quickSignInInitialView: 'signin' });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <QuickSignInModal
+            forceDesktop
+            initialSessionMeta={{ persistence: 'signed_out', source: null, skipSignInPrompt: true }}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      setControlValue(host.querySelector('#bc-signin-id') as HTMLInputElement, 'aberuu');
+      setControlValue(host.querySelector('#bc-signin-pw') as HTMLInputElement, 'MySecretPass1');
+    });
+    await act(async () => {
+      (
+        Array.from(host.querySelectorAll('button')).find(
+          (b) => b.getAttribute('type') === 'submit' && b.textContent?.includes('Sign In'),
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    expect(syncSpy).toHaveBeenCalledTimes(2);
+    expect(host.textContent).not.toContain('Connect YouTube Music?');
     expect(useUi.getState().quickSignInOpen).toBe(false);
   });
 

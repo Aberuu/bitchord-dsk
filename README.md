@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.72.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.72.1%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.73.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.73.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.72.1`
-> **BitChord Desktop v1.72.1 is now available for Windows!**
-> Introducing **Ultimate Guitar Chord Sheets & Chord-over-Lyrics Sync** refined with global DP lyric alignment, smoother `LyricClock` playhead tracking, manual-scroll `Follow song` controls, incompatible remix/lofi filtering, and explicit opt-in audio chord estimation.
+> ### 🎉 Release `v1.73.0`
+> **BitChord Desktop v1.73.0 is now available for Windows!**
+> Introducing **Cross-Device YouTube Music Account Sync** for BitChord Accounts — securely encrypting and syncing your linked YouTube Music session across Windows PCs via AES-GCM cloud storage, automatic sign-in restore, conflict resolution, and quick one-click reconnect controls.
 
 ---
 
@@ -29,12 +29,12 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.72.1`)
+## 🚦 Release & Feature Status (`v1.73.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
 | **Guitar Chords (Experimental)** | 🟢 Ready | Opt-in in Appearance Settings (`Hidden & Experimental`) + cloud sync; Ultimate Guitar chord sheets (`core-lyrics` proxy + global DP lyric/word alignment + version picker + custom `applicature` voicings), `Follow song` sheet auto-scroll, explicit opt-in Essentia.js audio estimate, Transpose (`-6`..`+6`), Smart Capo, and `With lyrics` strip |
-| **BitChord Accounts & Cloud Sync** | 🟢 Ready | Supabase-backed accounts (`@username`/email login, OTP reset, DPAPI storage) + bidirectional sync for Custom Albums, Listening Stats, Taste Memory, and Settings |
+| **BitChord Accounts & Cloud Sync** | 🟢 Ready | Supabase-backed accounts (`@username`/email login, OTP reset, DPAPI storage) + bidirectional sync for Custom Albums, Listening Stats, Taste Memory, Settings, and encrypted cross-device YouTube Music session linking (`ytLinkSync`) |
 | **Audio Playback Engine** | 🟢 Ready | Low-latency Symphonia decoding + CPAL/WASAPI/ASIO & DSD (DoP) audio output |
 | **Audio Device Hotplugging**| 🟢 Ready | Dynamic runtime device detection, hot-swap, and device selection modal |
 | **Web Audio 10-Band EQ** | 🟢 Ready | 10 frequency bands, pre-amp control, and built-in genre presets |
@@ -265,7 +265,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.72.1` (Current Release — `Z` Bump)
+### `v1.73.0` (Current Release — `A` Bump)
+- **Encrypted Cloud YouTube Music Linking (`0002_user_linked_services.sql`, `bitchord-auth`):** Added an isolated `public.user_linked_services` table (strictly accessible via `service_role`) and authenticated `yt-link-status`, `yt-link-save`, `yt-link-get`, and `yt-link-delete` Edge Function endpoints encrypting YouTube signing cookies with AES-GCM (`YT_LINK_ENC_KEY`).
+- **Tauri Vault Export/Import & Safe Rollback (`src-tauri/commands.rs`, `tauriBridge.ts`):** Added `yt_export_session_payload` and `yt_import_session_payload` commands validating `SAPISID` / `__Secure-*PAPISID` cookies and automatically restoring prior local DPAPI/ephemeral vault state if Google rejects a synced session.
+- **Cross-Device Sync & Account UI (`ytLinkSync.ts`, `cloudSync.ts`, `QuickSignInModal.tsx`, `AccountIntegrationsPage.tsx`, `AccountButton.tsx`):** Automatically syncs and restores YouTube Music sessions on BitChord Account sign-in, detects local vs. cloud session conflicts, updates the account menu with direct Connect/Reconnect actions, and adds `ytLinkSync.test.ts` + expanded `QuickSignInModal.test.tsx`.
+
+### `v1.72.1` (`Z` Bump)
 - **Global DP Lyric & Word Alignment (`ugLyricsSync.ts`):** Replaced lookahead matching with global monotonic dynamic programming supporting 1-to-1, split, and merged lyric lines, word-level chord interpolation, monotonic segment clamping, and `versionMismatch` detection when synced lyrics do not match the Ultimate Guitar sheet.
 - **Timeline Search, Filtering & Version Matching:** Switched `chordAtTime` (`chordTimeline.ts`) and `activeRowIndex` (`chordLyricsAlign.ts`) to monotonic upper-bound lookups so silence/gaps never jump to the end, tightened UG candidate matching (`ultimateGuitar.ts`, `useChordSheet.ts`), and filtered remix, sped-up, slowed, nightcore, lo-fi, and karaoke titles (`isIncompatibleVersionTitle`).
 - **Sheet Auto-Scroll, `LyricClock` & Explicit Audio Fallback (`ChordsPanel.tsx`, `ChordLyricsSheet.tsx`):** Added smooth `LyricClock` chord pacing, non-interfering scroll containers with a 4-second manual pause and **Follow song** resume button, and an explicit `"Chords not available"` card with **Try audio estimate** opt-in (+ expanded unit tests).

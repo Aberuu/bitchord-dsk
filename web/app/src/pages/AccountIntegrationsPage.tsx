@@ -4,6 +4,7 @@ import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { SiApplemusic, SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { useBitChordAccount } from '@/account/accountStore';
 import { syncBitChordCloud } from '@/account/cloudSync';
+import { useYtLinkStore } from '@/account/ytLinkSync';
 import { MIN_PASSWORD_LEN } from '@/account/supabaseClient';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { SubpageHeader } from '@/components/SubpageHeader';
@@ -208,7 +209,7 @@ function ScrobblingSection() {
   );
 }
 
-function BitChordAccountSection() {
+function BitChordAccountSection({ desktop }: { desktop: boolean }) {
   const status = useBitChordAccount((s) => s.status);
   const session = useBitChordAccount((s) => s.session);
   const persistence = useBitChordAccount((s) => s.persistence);
@@ -220,6 +221,9 @@ function BitChordAccountSection() {
   const promoteSession = useBitChordAccount((s) => s.promoteSession);
   const signOut = useBitChordAccount((s) => s.signOut);
   const openQuickSignIn = useUi((s) => s.openQuickSignIn);
+  const yt = useYtAuth();
+  const ytLink = useYtLinkStore();
+  const ytSignedIn = yt.state === 'ready' && yt.auth.signedIn;
 
   const [displayNameDraft, setDisplayNameDraft] = useState(session?.displayName ?? '');
   const [savingName, setSavingName] = useState(false);
@@ -237,6 +241,11 @@ function BitChordAccountSection() {
     setDisplayNameDraft(session?.displayName ?? '');
   }, [session?.displayName]);
 
+  useEffect(() => {
+    if (!desktop || status !== 'signed_in' || !session) return;
+    void useYtLinkStore.getState().refreshCloudLinkStatus();
+  }, [desktop, status, session?.userId]);
+
   if (status === 'signed_in' && session) {
     const syncLabel =
       syncStatus === 'syncing'
@@ -246,6 +255,23 @@ function BitChordAccountSection() {
           : lastSyncedAtMs
             ? `Last synced ${new Date(lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
             : 'Ready to sync';
+
+    const ytLinkBusy = ytLink.linkStatus === 'checking' || ytLink.linkStatus === 'syncing';
+    const ytLinkStatusText =
+      ytLink.linkStatus === 'checking'
+        ? 'Checking cloud link...'
+        : ytLink.linkStatus === 'syncing'
+          ? 'Syncing YouTube session...'
+          : ytLink.linkError
+            ? ytLink.linkError
+            : ytLink.cloudLinked && ytLink.localConflictAvailable
+              ? `Cloud session available (${ytLink.cloudAccountLabel ?? 'YouTube'})`
+              : ytLink.cloudLinked
+                ? `Synced as ${ytLink.cloudAccountLabel ?? 'YouTube Music'}`
+                : ytSignedIn
+                  ? 'Connected on this PC only'
+                  : 'Not connected';
+    const keepYtPersisted = persistence === 'persistent';
 
     return (
       <>
@@ -353,6 +379,88 @@ function BitChordAccountSection() {
               </button>
             </div>
           </div>
+
+          {desktop && (
+            <div className="relative flex flex-col gap-3 px-4 py-3 type-title-3 hairline-[56px] sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-1 items-start gap-3.5 sm:items-center">
+                <Glyph Icon={SiYoutubemusic} color="#ffffff" ink="#ff0033" />
+                <span className={settingsUi.rowText}>
+                  <span>YouTube Music Cloud Sync</span>
+                  <span className={settingsUi.rowDetail}>
+                    Encrypted YouTube Music session synced across devices linked to @{session.username}.
+                  </span>
+                  <span
+                    className={`mt-0.5 type-caption-1 font-medium ${ytLink.linkError ? 'text-red' : 'text-secondary'}`}
+                    role={ytLink.linkError ? 'alert' : undefined}
+                  >
+                    {ytLinkStatusText}
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-[40px] sm:flex-none sm:justify-end sm:pl-0">
+                {ytLink.cloudLinked && (ytLink.localConflictAvailable || !ytSignedIn) && (
+                  <button
+                    type="button"
+                    disabled={ytLinkBusy}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-50 sm:min-h-[34px] sm:px-3.5"
+                    onClick={() => void ytLink.restoreYouTubeFromCloud()}
+                  >
+                    Restore
+                  </button>
+                )}
+                {ytSignedIn && !ytLink.cloudLinked && (
+                  <button
+                    type="button"
+                    disabled={ytLinkBusy}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-50 sm:min-h-[34px] sm:px-3.5"
+                    onClick={() => void ytLink.pushCurrentYouTubeToCloud()}
+                  >
+                    Sync to Cloud
+                  </button>
+                )}
+                {ytSignedIn && ytLink.cloudLinked && (
+                  <button
+                    type="button"
+                    disabled={ytLinkBusy}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-50 sm:min-h-[34px] sm:px-3.5"
+                    onClick={() => void ytLink.pushCurrentYouTubeToCloud()}
+                  >
+                    Update Cloud
+                  </button>
+                )}
+                {ytLink.cloudLinked && (
+                  <button
+                    type="button"
+                    disabled={ytLinkBusy}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-50 sm:min-h-[34px] sm:px-3.5"
+                    onClick={() => void ytLink.unlinkYouTubeFromCloud()}
+                  >
+                    Unlink Cloud
+                  </button>
+                )}
+                {!ytSignedIn && !ytLink.cloudLinked && !ytLink.linkError && (
+                  <button
+                    type="button"
+                    disabled={ytLinkBusy}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-key-bg px-4 type-callout-emphasized text-white transition-opacity hover:opacity-90 disabled:opacity-50 sm:min-h-[34px] sm:px-3.5"
+                    onClick={() => void ytLink.beginInteractiveYouTubeConnect(keepYtPersisted)}
+                  >
+                    Connect YouTube Music
+                  </button>
+                )}
+                {ytLink.linkError && !ytSignedIn && (
+                  <button
+                    type="button"
+                    disabled={ytLinkBusy}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-pill bg-key-bg px-4 type-callout-emphasized text-white transition-opacity hover:opacity-90 disabled:opacity-50 sm:min-h-[34px] sm:px-3.5"
+                    onClick={() => void ytLink.beginInteractiveYouTubeConnect(keepYtPersisted)}
+                  >
+                    Reconnect
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="relative flex flex-col gap-3 px-4 py-3 type-title-3 hairline-[16px] sm:flex-row sm:items-center sm:justify-between">
             <span className={settingsUi.rowText}>
@@ -510,6 +618,8 @@ export default function AccountIntegrationsPage() {
     (window.location.hash === '#preview-pairing' || window.location.hash === '#preview-1key');
   const desktop = isTauriDesktop();
   const effectiveDesktop = desktop || previewPairing;
+  const bcStatus = useBitChordAccount((s) => s.status);
+  const bcPersistence = useBitChordAccount((s) => s.persistence);
   const extension = useExtension();
   const yt = useYtAuth();
   const discord = useDiscord();
@@ -530,7 +640,7 @@ export default function AccountIntegrationsPage() {
     <div className={settingsUi.centered}>
       <SubpageHeader title="Account & Integrations" backTo="/settings" />
       <div className={settingsUi.body}>
-        <BitChordAccountSection />
+        <BitChordAccountSection desktop={desktop} />
 
         <h2 className={settingsUi.sectionHeader}>Connected Services</h2>
         <section className={settingsUi.group}>
@@ -542,13 +652,17 @@ export default function AccountIntegrationsPage() {
               {desktop && (
                 <button
                   type="button"
-                  className={settingsUi.inlineButton}
+                  className={`${settingsUi.inlineButton} min-h-[44px] px-4 sm:min-h-0 sm:px-2.5`}
                   onClick={() =>
                     yt.state === 'ready' && yt.auth.signedIn
                       ? void desktopApi.signOutYt().then(() => {
                           void queryClient.invalidateQueries({ queryKey: ['desktop', 'session-meta'] });
                         })
-                      : useUi.getState().setQuickSignInOpen(true)
+                      : void useYtLinkStore
+                          .getState()
+                          .beginInteractiveYouTubeConnect(
+                            bcStatus === 'signed_in' ? bcPersistence === 'persistent' : true,
+                          )
                   }
                 >
                   {yt.state === 'ready' && yt.auth.signedIn ? 'Sign Out' : 'Sign In'}
