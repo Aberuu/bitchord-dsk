@@ -145,5 +145,16 @@ describe('chordTimeline', () => {
     expect(endHit.segment?.chord).toBe('A');
     expect(endHit.progress).toBe(1);
     expect(endHit.next).toEqual([]);
+
+    // Gap between segments uses monotonic upper-bound instead of jumping to the end.
+    const gapped = [
+      { startSec: 0, endSec: 2, chord: 'D', confidence: 0.9 },
+      { startSec: 3, endSec: 6, chord: 'G', confidence: 0.9 },
+      { startSec: 6.1, endSec: 10, chord: 'A', confidence: 0.9 },
+    ];
+    expect(chordAtTime(gapped, 2.5).index).toBe(0);
+    expect(chordAtTime(gapped, 2.5).segment?.chord).toBe('D');
+    expect(chordAtTime(gapped, 6.05).index).toBe(1);
+    expect(chordAtTime(gapped, 6.05).segment?.chord).toBe('G');
   });
 });

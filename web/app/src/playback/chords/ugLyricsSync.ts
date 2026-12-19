@@ -1,17 +1,20 @@
-import { endMs, hasKnownEnd, isGap, type LyricLine } from '@/lyrics/model';
+import { endMs, hasKnownEnd, isGap, type LyricLine, type LyricWord } from '@/lyrics/model';
 import type { LyricsResult } from '@/lyrics/repository';
 import type { AlignedChord, AlignedWord, ChordSheetRow } from './chordLyricsAlign';
 import type { ChordSegment, WebChordSheet } from './types';
 
-const MATCH_LOOKAHEAD = 12;
-const MATCH_THRESHOLD = 0.45;
-const JUMP_PENALTY = 0.015;
-const MIN_SEGMENT_SEC = 0.25;
+const SKIP_UG_PENALTY = 0.18;
+const SKIP_TIMED_PENALTY = 0.1;
+const MATCH_11_THRESHOLD = 0.45;
+const MATCH_MULTI_THRESHOLD = 0.52;
+const MULTI_IMPROVEMENT_MARGIN = 0.06;
+const WORD_LOOKAHEAD = 4;
 
 export interface UgSyncedSheet {
   rows: ChordSheetRow[];
   segments: ChordSegment[];
   synced: boolean;
+  versionMismatch: boolean;
 }
 
 function normalizeLyricText(text: string): string {
@@ -57,6 +60,13 @@ interface TimedLyricWindow {
   endSec: number;
 }
 
+interface MatchedAnchor {
+  sheetIdx: number;
+  startSec: number;
+  endSec: number;
+  words: LyricWord[] | null;
+}
+
 function buildTimedWindows(lyrics: LyricsResult, durationSec?: number): TimedLyricWindow[] {
   const sung = lyrics.lines
     .filter((l) => !isGap(l) && l.text.trim().length > 0)
@@ -83,6 +93,164 @@ function buildTimedWindows(lyrics: LyricsResult, durationSec?: number): TimedLyr
     }
     return { line, startSec, endSec };
   });
+}
+
+function splitTimedWindow(
+  win: TimedLyricWindow,
+  firstText: string,
+  secondText: string,
+): [{ startSec: number; endSec: number; words: LyricWord[] | null }, { startSec: number; endSec: number; words: LyricWord[] | null }] {
+  const t1 = normalizeLyricText(firstText).split(' ').filter(Boolean).length;
+  const t2 = normalizeLyricText(secondText).split(' ').filter(Boolean).length;
+  const frac = Math.max(0.2, Math.min(0.8, t1 / Math.max(1, t1 + t2)));
+
+  if (win.line.words.length >= 2) {
+    const splitIdx = Math.max(1, Math.min(win.line.words.length - 1, Math.round(win.line.words.length * frac)));
+    const firstWords = win.line.words.slice(0, splitIdx);
+    const secondWords = win.line.words.slice(splitIdx);
+    const midSec = Math.max(win.startSec, Math.min(win.endSec, secondWords[0]!.startMs / 1000));
+    return [
+      { startSec: win.startSec, endSec: midSec, words: firstWords },
+      { startSec: midSec, endSec: win.endSec, words: secondWords },
+    ];
+  }
+
+  const c1 = Math.max(1, firstText.length);
+  const c2 = Math.max(1, secondText.length);
+  const midSec = win.startSec + (win.endSec - win.startSec) * (c1 / (c1 + c2));
+  return [
+    { startSec: win.startSec, endSec: midSec, words: null },
+    { startSec: midSec, endSec: win.endSec, words: null },
+  ];
+}
+
+/**
+ * Global monotonic DP alignment supporting 1-to-1, 2-to-1 (UG line split),
+ * and 1-to-2 (UG line merge) matches across repeated song sections.
+ */
+function alignLyricLinesDp(
+  ugLyrics: { sheetIdx: number; text: string }[],
+  timedWindows: TimedLyricWindow[],
+): MatchedAnchor[] {
+  const n = ugLyrics.length;
+  const m = timedWindows.length;
+  const stride = m + 1;
+
+  const sim11 = new Float64Array(n * m);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < m; j++) {
+      sim11[i * m + j] = diceTokenSimilarity(ugLyrics[i]!.text, timedWindows[j]!.line.text);
+    }
+  }
+
+  const dp = new Float64Array((n + 1) * stride);
+  const back = new Uint8Array((n + 1) * stride);
+  for (let i = 1; i <= n; i++) {
+    dp[i * stride] = dp[(i - 1) * stride]! - SKIP_UG_PENALTY;
+    back[i * stride] = 1;
+  }
+  for (let j = 1; j <= m; j++) {
+    dp[j] = dp[j - 1]! - SKIP_TIMED_PENALTY;
+    back[j] = 2;
+  }
+
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      let bestScore = dp[(i - 1) * stride + j]! - SKIP_UG_PENALTY;
+      let bestOp = 1;
+
+      const skipTimed = dp[i * stride + (j - 1)]! - SKIP_TIMED_PENALTY;
+      if (skipTimed > bestScore) {
+        bestScore = skipTimed;
+        bestOp = 2;
+      }
+
+      const s11 = sim11[(i - 1) * m + (j - 1)]!;
+      if (s11 >= MATCH_11_THRESHOLD) {
+        const match11 = dp[(i - 1) * stride + (j - 1)]! + s11;
+        if (match11 > bestScore) {
+          bestScore = match11;
+          bestOp = 3;
+        }
+      }
+
+      if (i >= 2) {
+        const combinedUg = `${ugLyrics[i - 2]!.text} ${ugLyrics[i - 1]!.text}`;
+        const s21 = diceTokenSimilarity(combinedUg, timedWindows[j - 1]!.line.text);
+        const maxSingle = Math.max(sim11[(i - 2) * m + (j - 1)]!, s11);
+        if (s21 >= MATCH_MULTI_THRESHOLD && s21 > maxSingle + MULTI_IMPROVEMENT_MARGIN) {
+          const match21 = dp[(i - 2) * stride + (j - 1)]! + s21 * 1.7;
+          if (match21 > bestScore) {
+            bestScore = match21;
+            bestOp = 4;
+          }
+        }
+      }
+
+      if (j >= 2) {
+        const combinedTimed = `${timedWindows[j - 2]!.line.text} ${timedWindows[j - 1]!.line.text}`;
+        const s12 = diceTokenSimilarity(ugLyrics[i - 1]!.text, combinedTimed);
+        const maxSingle = Math.max(sim11[(i - 1) * m + (j - 2)]!, s11);
+        if (s12 >= MATCH_MULTI_THRESHOLD && s12 > maxSingle + MULTI_IMPROVEMENT_MARGIN) {
+          const match12 = dp[(i - 1) * stride + (j - 2)]! + s12 * 1.5;
+          if (match12 > bestScore) {
+            bestScore = match12;
+            bestOp = 5;
+          }
+        }
+      }
+
+      dp[i * stride + j] = bestScore;
+      back[i * stride + j] = bestOp;
+    }
+  }
+
+  const anchors: MatchedAnchor[] = [];
+  let i = n;
+  let j = m;
+  while (i > 0 || j > 0) {
+    const op = back[i * stride + j]!;
+    if (op === 3) {
+      const win = timedWindows[j - 1]!;
+      anchors.push({
+        sheetIdx: ugLyrics[i - 1]!.sheetIdx,
+        startSec: win.startSec,
+        endSec: win.endSec,
+        words: win.line.words.length > 0 ? win.line.words : null,
+      });
+      i -= 1;
+      j -= 1;
+    } else if (op === 4) {
+      const win = timedWindows[j - 1]!;
+      const [first, second] = splitTimedWindow(win, ugLyrics[i - 2]!.text, ugLyrics[i - 1]!.text);
+      anchors.push({ sheetIdx: ugLyrics[i - 1]!.sheetIdx, ...second });
+      anchors.push({ sheetIdx: ugLyrics[i - 2]!.sheetIdx, ...first });
+      i -= 2;
+      j -= 1;
+    } else if (op === 5) {
+      const w1 = timedWindows[j - 2]!;
+      const w2 = timedWindows[j - 1]!;
+      const mergedWords =
+        w1.line.words.length > 0 || w2.line.words.length > 0
+          ? [...w1.line.words, ...w2.line.words]
+          : null;
+      anchors.push({
+        sheetIdx: ugLyrics[i - 1]!.sheetIdx,
+        startSec: w1.startSec,
+        endSec: w2.endSec,
+        words: mergedWords,
+      });
+      i -= 1;
+      j -= 2;
+    } else if (op === 1 || j === 0) {
+      i -= 1;
+    } else {
+      j -= 1;
+    }
+  }
+
+  anchors.reverse();
+  return anchors;
 }
 
 function buildStaticSheet(sheet: WebChordSheet): UgSyncedSheet {
@@ -152,7 +320,7 @@ function buildStaticSheet(sheet: WebChordSheet): UgSyncedSheet {
     hasContent = true;
   }
 
-  return { rows, segments: [], synced: false };
+  return { rows, segments: [], synced: false, versionMismatch: false };
 }
 
 /** Extracts flat equal-weight chord segments so Smart Capo can score unsynced UG sheets. */
@@ -181,24 +349,66 @@ function wordTimesForLine(
   ugWords: string[],
   startSec: number,
   endSec: number,
-  matchedLine: LyricLine | null,
+  matchedWords: LyricWord[] | null,
 ): { startSec: number; endSec: number }[] {
   const count = ugWords.length;
   if (count === 0) return [];
 
-  if (matchedLine && matchedLine.words.length > 0) {
-    const syncedWords = matchedLine.words;
-    return ugWords.map((_, idx) => {
-      const mappedIdx =
-        syncedWords.length === count
-          ? idx
-          : Math.min(syncedWords.length - 1, Math.floor((idx / count) * syncedWords.length));
-      const sw = syncedWords[mappedIdx]!;
-      return {
-        startSec: Math.max(0, sw.startMs / 1000),
-        endSec: Math.max(sw.startMs / 1000 + 0.1, sw.endMs / 1000),
-      };
-    });
+  if (matchedWords && matchedWords.length > 0) {
+    const out: ({ startSec: number; endSec: number } | null)[] = new Array(count).fill(null);
+    let cursor = 0;
+    let matchedCount = 0;
+
+    for (let wi = 0; wi < count; wi++) {
+      const target = normalizeLyricText(ugWords[wi]!);
+      if (!target) continue;
+      const upper = Math.min(matchedWords.length - 1, cursor + WORD_LOOKAHEAD);
+      let foundIdx = -1;
+      for (let k = cursor; k <= upper; k++) {
+        const cand = normalizeLyricText(matchedWords[k]!.text);
+        if (cand && (cand === target || cand.includes(target) || target.includes(cand))) {
+          foundIdx = k;
+          break;
+        }
+      }
+      if (foundIdx >= 0) {
+        const sw = matchedWords[foundIdx]!;
+        const s = Math.max(0, sw.startMs / 1000);
+        const e = Math.max(s + 0.08, sw.endMs / 1000);
+        out[wi] = { startSec: s, endSec: e };
+        cursor = foundIdx + 1;
+        matchedCount += 1;
+      }
+    }
+
+    if (matchedCount > 0) {
+      // Interpolate unmatched words cleanly between matched word anchors.
+      let lastIdx = -1;
+      for (let wi = 0; wi < count; wi++) {
+        if (out[wi] !== null) {
+          const gap = wi - lastIdx - 1;
+          if (gap > 0) {
+            const gStart = lastIdx >= 0 ? out[lastIdx]!.endSec : startSec;
+            const gEnd = Math.max(gStart, out[wi]!.startSec);
+            const step = (gEnd - gStart) / gap;
+            for (let g = 0; g < gap; g++) {
+              out[lastIdx + 1 + g] = { startSec: gStart + g * step, endSec: gStart + (g + 1) * step };
+            }
+          }
+          lastIdx = wi;
+        }
+      }
+      const trailing = count - 1 - lastIdx;
+      if (trailing > 0) {
+        const gStart = lastIdx >= 0 ? out[lastIdx]!.endSec : startSec;
+        const gEnd = Math.max(gStart, endSec);
+        const step = (gEnd - gStart) / trailing;
+        for (let g = 0; g < trailing; g++) {
+          out[lastIdx + 1 + g] = { startSec: gStart + g * step, endSec: gStart + (g + 1) * step };
+        }
+      }
+      return out.map((item) => item ?? { startSec, endSec });
+    }
   }
 
   const span = Math.max(0.2, endSec - startSec);
@@ -216,8 +426,8 @@ function wordTimesForLine(
 }
 
 /**
- * Aligns an Ultimate Guitar chord sheet chronologically against synced lyrics so
- * playback tracking, auto-scroll, and click-to-seek follow the exact web chords.
+ * Aligns an Ultimate Guitar chord sheet chronologically against synced lyrics using
+ * global monotonic DP and flags version mismatches when lyrics do not correspond.
  */
 export function syncUgSheetWithLyrics(
   sheet: WebChordSheet,
@@ -231,42 +441,20 @@ export function syncUgSheetWithLyrics(
   const timedWindows = buildTimedWindows(lyrics, durationSec);
   if (timedWindows.length === 0) return buildStaticSheet(sheet);
 
-  const lyricIndices: number[] = [];
+  const ugLyrics: { sheetIdx: number; text: string }[] = [];
   for (let i = 0; i < sheet.lines.length; i++) {
-    if (sheet.lines[i]!.kind === 'lyric') lyricIndices.push(i);
+    const line = sheet.lines[i]!;
+    if (line.kind === 'lyric') ugLyrics.push({ sheetIdx: i, text: line.text });
   }
-  if (lyricIndices.length === 0) return buildStaticSheet(sheet);
+  if (ugLyrics.length === 0) return buildStaticSheet(sheet);
 
-  // Monotonic lookahead alignment keeps repeated choruses bound to their own occurrences.
-  const matchedByLineIdx = new Map<number, TimedLyricWindow>();
-  const matchedPositions: { sheetIdx: number; win: TimedLyricWindow }[] = [];
-  let cursor = 0;
+  const matchedPositions = alignLyricLinesDp(ugLyrics, timedWindows);
+  const enoughDataToJudge = timedWindows.length >= 4 && ugLyrics.length >= 4;
+  const matchRatio = matchedPositions.length / ugLyrics.length;
 
-  for (const lineIdx of lyricIndices) {
-    const line = sheet.lines[lineIdx]!;
-    if (line.kind !== 'lyric') continue;
-    const upper = Math.min(timedWindows.length - 1, cursor + MATCH_LOOKAHEAD);
-    let bestWinIdx = -1;
-    let bestScore = -Infinity;
-
-    for (let k = cursor; k <= upper; k++) {
-      const sim = diceTokenSimilarity(line.text, timedWindows[k]!.line.text);
-      if (sim < MATCH_THRESHOLD) continue;
-      const score = sim - (k - cursor) * JUMP_PENALTY;
-      if (score > bestScore) {
-        bestScore = score;
-        bestWinIdx = k;
-      }
-    }
-
-    if (bestWinIdx >= 0) {
-      const win = timedWindows[bestWinIdx]!;
-      matchedByLineIdx.set(lineIdx, win);
-      matchedPositions.push({ sheetIdx: lineIdx, win });
-      cursor = bestWinIdx + 1;
-    }
+  if (enoughDataToJudge && (matchedPositions.length < 2 || (ugLyrics.length >= 6 && matchRatio < 0.3))) {
+    return { rows: [], segments: [], synced: false, versionMismatch: true };
   }
-
   if (matchedPositions.length < 2) {
     return buildStaticSheet(sheet);
   }
@@ -274,13 +462,12 @@ export function syncUgSheetWithLyrics(
   const lastTimedEnd = timedWindows[timedWindows.length - 1]!.endSec;
   const totalDur = Math.max(durationSec ?? 0, lastTimedEnd);
 
-  // Compute start/end timestamps for every sheet line via anchor interpolation.
-  const lineSpans = new Map<number, { startSec: number; endSec: number; matched: LyricLine | null }>();
+  const lineSpans = new Map<number, { startSec: number; endSec: number; words: LyricWord[] | null }>();
   for (const anchor of matchedPositions) {
     lineSpans.set(anchor.sheetIdx, {
-      startSec: anchor.win.startSec,
-      endSec: anchor.win.endSec,
-      matched: anchor.win.line,
+      startSec: anchor.startSec,
+      endSec: anchor.endSec,
+      words: anchor.words,
     });
   }
 
@@ -312,13 +499,13 @@ export function syncUgSheetWithLyrics(
         .filter((x) => x.l.kind !== 'section');
       const pos = Math.max(0, gapLines.findIndex((x) => x.idx === i));
       const count = Math.max(1, gapLines.length);
-      const spanStart = prev.win.endSec;
-      const spanEnd = Math.max(spanStart + count * 0.5, next.win.startSec);
+      const spanStart = prev.endSec;
+      const spanEnd = Math.max(spanStart + count * 0.25, next.startSec);
       const step = (spanEnd - spanStart) / count;
       lineSpans.set(i, {
         startSec: spanStart + pos * step,
         endSec: spanStart + (pos + 1) * step,
-        matched: null,
+        words: null,
       });
     } else if (!prev && next) {
       const leading = sheet.lines
@@ -327,12 +514,12 @@ export function syncUgSheetWithLyrics(
         .filter((x) => x.l.kind !== 'section');
       const pos = Math.max(0, leading.findIndex((x) => x.idx === i));
       const count = Math.max(1, leading.length);
-      const spanEnd = Math.max(count * 0.5, next.win.startSec);
+      const spanEnd = Math.max(count * 0.25, next.startSec);
       const step = spanEnd / count;
       lineSpans.set(i, {
         startSec: pos * step,
         endSec: (pos + 1) * step,
-        matched: null,
+        words: null,
       });
     } else if (prev && !next) {
       const trailing = sheet.lines
@@ -341,13 +528,13 @@ export function syncUgSheetWithLyrics(
         .filter((x) => x.l.kind !== 'section');
       const pos = Math.max(0, trailing.findIndex((x) => x.idx === i));
       const count = Math.max(1, trailing.length);
-      const spanStart = prev.win.endSec;
+      const spanStart = prev.endSec;
       const spanEnd = Math.max(spanStart + count * 2, totalDur);
       const step = (spanEnd - spanStart) / count;
       lineSpans.set(i, {
         startSec: spanStart + pos * step,
         endSec: spanStart + (pos + 1) * step,
-        matched: null,
+        words: null,
       });
     }
   }
@@ -370,10 +557,10 @@ export function syncUgSheetWithLyrics(
       continue;
     }
 
-    const span = lineSpans.get(i) ?? { startSec: 0, endSec: 2, matched: null };
+    const span = lineSpans.get(i) ?? { startSec: 0, endSec: 2, words: null };
 
     if (line.kind === 'chords') {
-      const dur = Math.max(line.chords.length * MIN_SEGMENT_SEC, span.endSec - span.startSec);
+      const dur = Math.max(0.25, span.endSec - span.startSec);
       const step = dur / Math.max(1, line.chords.length);
       const chords: AlignedChord[] = line.chords.map((chord, ci) => {
         const startSec = span.startSec + ci * step;
@@ -416,12 +603,12 @@ export function syncUgSheetWithLyrics(
       line.words.map((w) => w.text),
       span.startSec,
       span.endSec,
-      span.matched,
+      span.words,
     );
 
     const words: AlignedWord[] = line.words.map((w, wi) => {
       const wt = times[wi] ?? { startSec: span.startSec, endSec: span.endSec };
-      const wordSpan = Math.max(0.1, wt.endSec - wt.startSec);
+      const wordSpan = Math.max(0.08, wt.endSec - wt.startSec);
       const chords: AlignedChord[] = w.chords.map((chord, ci) => {
         const cStart = wt.startSec + (ci / Math.max(1, w.chords.length)) * wordSpan;
         const aligned: AlignedChord = {
@@ -454,20 +641,30 @@ export function syncUgSheetWithLyrics(
 
   events.sort((a, b) => a.startSec - b.startSec);
 
+  // Enforce non-decreasing, strictly non-overlapping chord boundaries.
+  let prevStart = 0;
+  const starts = events.map((ev) => {
+    const clamped = Math.max(prevStart, Number.isFinite(ev.startSec) ? ev.startSec : prevStart);
+    prevStart = clamped;
+    return clamped;
+  });
+
   const segments: ChordSegment[] = events.map((ev, idx) => {
-    const next = events[idx + 1];
-    const endSec = next
-      ? Math.max(ev.startSec + MIN_SEGMENT_SEC, next.startSec)
-      : Math.max(ev.startSec + 2, totalDur);
+    const startSec = starts[idx]!;
+    const endSec =
+      idx + 1 < starts.length
+        ? Math.max(startSec, starts[idx + 1]!)
+        : Math.max(startSec + 2, totalDur);
     ev.target.segmentIndex = idx;
+    ev.target.startSec = startSec;
     ev.target.endSec = endSec;
     return {
-      startSec: ev.startSec,
+      startSec,
       endSec,
       chord: ev.chord,
       confidence: 1,
     };
   });
 
-  return { rows, segments, synced: true };
+  return { rows, segments, synced: true, versionMismatch: false };
 }

@@ -341,11 +341,15 @@ export function activeRowIndex(
       }
     }
   }
-  const firstContent = rows.findIndex((r) => r.kind !== 'section');
-  if (firstContent < 0) return -1;
-  if (time < rows[firstContent]!.startSec) return firstContent;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    if (rows[i]!.kind !== 'section') return i;
+  // Fall back to monotonic upper-bound so gaps never jump to the end of the sheet.
+  let firstContent = -1;
+  let lastStarted = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.kind === 'section') continue;
+    if (firstContent < 0) firstContent = i;
+    if (row.startSec <= time) lastStarted = i;
   }
-  return firstContent;
+  if (firstContent < 0) return -1;
+  return lastStarted >= 0 ? lastStarted : firstContent;
 }

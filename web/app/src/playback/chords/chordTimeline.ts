@@ -147,7 +147,7 @@ export function buildChordTimeline({
   return segments;
 }
 
-/** Finds the active segment at [sec] via binary search and returns the next 2 distinct chords. */
+/** Finds the active segment at [sec] via monotonic upper-bound search and returns the next 2 distinct chords. */
 export function chordAtTime(
   segments: ChordSegment[],
   sec: number,
@@ -156,22 +156,17 @@ export function chordAtTime(
     return { index: -1, segment: null, next: [], progress: 0 };
   }
   const time = Number.isFinite(sec) ? Math.max(0, sec) : 0;
-  let lo = 0;
-  let hi = segments.length - 1;
-  let idx = segments.length - 1;
-  if (time < segments[0]!.startSec) {
-    idx = 0;
-  } else {
+  let idx = 0;
+  if (time >= segments[0]!.startSec) {
+    let lo = 0;
+    let hi = segments.length - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      const seg = segments[mid]!;
-      if (time < seg.startSec) {
-        hi = mid - 1;
-      } else if (time >= seg.endSec) {
+      if (segments[mid]!.startSec <= time) {
+        idx = mid;
         lo = mid + 1;
       } else {
-        idx = mid;
-        break;
+        hi = mid - 1;
       }
     }
   }

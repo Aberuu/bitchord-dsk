@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { getWebChordSheet, putWebChordSheet } from './chordsDb';
 import type { WebChordSheet } from './types';
-import { fetchUltimateGuitarSheet } from './ultimateGuitar';
+import { fetchUltimateGuitarSheet, isIncompatibleVersionTitle } from './ultimateGuitar';
 
 export type ChordSheetStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'error';
 
@@ -9,6 +9,7 @@ export interface ChordSheetState {
   status: ChordSheetStatus;
   sheet: WebChordSheet | null;
   error: string | null;
+  missingReason?: 'not-found' | 'version' | null;
 }
 
 export interface ChordSheetTrack {
@@ -18,7 +19,7 @@ export interface ChordSheetTrack {
 }
 
 const MAX_MEMORY_SHEETS = 24;
-const IDLE_STATE: ChordSheetState = { status: 'idle', sheet: null, error: null };
+const IDLE_STATE: ChordSheetState = { status: 'idle', sheet: null, error: null, missingReason: null };
 
 class ChordSheetStore {
   private readonly cache = new Map<string, WebChordSheet>();
@@ -111,27 +112,32 @@ class ChordSheetStore {
   private async load(track: ChordSheetTrack, force: boolean): Promise<void> {
     const { videoId } = track;
     try {
+      if (isIncompatibleVersionTitle(track.title)) {
+        this.setState(videoId, { status: 'missing', sheet: null, error: null, missingReason: 'version' });
+        return;
+      }
       if (!force) {
         const stored = await getWebChordSheet(videoId);
         if (stored && stored.lines.length > 0) {
           this.remember(stored);
-          this.setState(videoId, { status: 'ready', sheet: stored, error: null });
+          this.setState(videoId, { status: 'ready', sheet: stored, error: null, missingReason: null });
           return;
         }
       }
       const sheet = await fetchUltimateGuitarSheet(track);
       if (!sheet) {
-        this.setState(videoId, { status: 'missing', sheet: null, error: null });
+        this.setState(videoId, { status: 'missing', sheet: null, error: null, missingReason: 'not-found' });
         return;
       }
       this.remember(sheet);
       void putWebChordSheet(sheet);
-      this.setState(videoId, { status: 'ready', sheet, error: null });
+      this.setState(videoId, { status: 'ready', sheet, error: null, missingReason: null });
     } catch (err) {
       this.setState(videoId, {
         status: 'error',
         sheet: null,
         error: err instanceof Error ? err.message : String(err),
+        missingReason: null,
       });
     } finally {
       this.inFlight.delete(videoId);

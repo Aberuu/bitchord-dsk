@@ -11,9 +11,10 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { GuitarDiagram } from '@/components/chords/GuitarDiagram';
 import { openExternalUrl } from '@/desktop/watermark';
+import { LyricClock } from '@/lyrics/clock';
 import { useLyrics } from '@/lyrics/useLyrics';
 import { chordAnalyzer } from '@/playback/chords/chordAnalyzer';
 import {
@@ -33,6 +34,7 @@ const MIN_TRANSPOSE = -6;
 const MAX_TRANSPOSE = 6;
 const MIN_CAPO = 0;
 const MAX_CAPO = 7;
+const GRID_MANUAL_PAUSE_MS = 4000;
 
 function formatTime(sec: number): string {
   const whole = Math.max(0, Math.floor(sec));
@@ -76,7 +78,7 @@ export function ChordsPanel({
     () => chordAnalyzer.getState(videoId),
   );
 
-  const [sourcePref, setSourcePref] = useState<ChordSourcePreference>('auto');
+  const [sourcePref, setSourcePref] = useState<ChordSourcePreference>('ultimate-guitar');
   const [transpose, setTranspose] = useState(0);
   const [capo, setCapo] = useState(0);
   const [voicingIndex, setVoicingIndex] = useState(0);
@@ -88,13 +90,34 @@ export function ChordsPanel({
 
   const progressBarRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
-  const userScrolledAtRef = useRef(0);
+  const gridManualPausedRef = useRef(false);
+  const gridManualTimerRef = useRef<number | null>(null);
   const activeIndexRef = useRef(-1);
   const activeRowIdxRef = useRef(-1);
 
+  const pauseGridAutoScroll = useCallback(() => {
+    gridManualPausedRef.current = true;
+    if (gridManualTimerRef.current !== null) {
+      window.clearTimeout(gridManualTimerRef.current);
+    }
+    gridManualTimerRef.current = window.setTimeout(() => {
+      gridManualTimerRef.current = null;
+      gridManualPausedRef.current = false;
+    }, GRID_MANUAL_PAUSE_MS);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (gridManualTimerRef.current !== null) {
+        window.clearTimeout(gridManualTimerRef.current);
+      }
+    },
+    [],
+  );
+
   // Reset per-track transpose, capo, source choice, and diagram preview when track changes.
   useEffect(() => {
-    setSourcePref('auto');
+    setSourcePref('ultimate-guitar');
     setTranspose(0);
     setCapo(0);
     setVoicingIndex(0);
@@ -107,21 +130,32 @@ export function ChordsPanel({
     if (progressBarRef.current) progressBarRef.current.style.transform = 'scaleX(0)';
   }, [videoId]);
 
+  const lyrics = lyricsQuery.data ?? null;
+  const audioData = analysis.data;
   const ugSheet = ugState.sheet;
-  const usingUg = sourcePref !== 'audio' && ugState.status === 'ready' && ugSheet !== null;
-  const shouldFallbackToAudio =
-    sourcePref === 'audio' ||
-    (sourcePref === 'auto' && (ugState.status === 'missing' || ugState.status === 'error'));
 
-  // Skip heavy local audio decoding whenever Ultimate Guitar already provides the sheet.
+  const ugSynced = useMemo(() => {
+    if (!ugSheet) return null;
+    return syncUgSheetWithLyrics(ugSheet, lyrics, trackDurationSec ?? audioData?.durationSec);
+  }, [ugSheet, lyrics, trackDurationSec, audioData?.durationSec]);
+
+  const isAudioOptIn = sourcePref === 'audio';
+  const versionMismatch =
+    !isAudioOptIn && ugState.status === 'ready' && Boolean(ugSynced?.versionMismatch);
+  const usingUg =
+    !isAudioOptIn && ugState.status === 'ready' && ugSheet !== null && !versionMismatch;
+  const chordsUnavailable =
+    !isAudioOptIn &&
+    (ugState.status === 'missing' || ugState.status === 'error' || versionMismatch);
+
+  // Run local Essentia estimation only after explicit user opt-in.
   useEffect(() => {
-    if (!videoId || !shouldFallbackToAudio) return;
+    if (!videoId || !isAudioOptIn) return;
     chordAnalyzer.request(videoId);
-  }, [videoId, shouldFallbackToAudio]);
+  }, [videoId, isAudioOptIn]);
 
-  // Engage lightweight live detection only during local audio fallback.
   useEffect(() => {
-    if (!videoId || !shouldFallbackToAudio) {
+    if (!videoId || !isAudioOptIn) {
       setLiveChord(null);
       return;
     }
@@ -130,23 +164,19 @@ export function ChordsPanel({
       return;
     }
     return startLiveChordDetection((chord) => setLiveChord(chord));
-  }, [videoId, shouldFallbackToAudio, analysis.status]);
-
-  const lyrics = lyricsQuery.data ?? null;
-  const audioData = analysis.data;
-
-  const ugSynced = useMemo(() => {
-    if (!usingUg || !ugSheet) return null;
-    return syncUgSheetWithLyrics(ugSheet, lyrics, trackDurationSec ?? audioData?.durationSec);
-  }, [usingUg, ugSheet, lyrics, trackDurationSec, audioData?.durationSec]);
+  }, [videoId, isAudioOptIn, analysis.status]);
 
   const audioRows = useMemo(() => {
-    if (usingUg) return [];
+    if (!isAudioOptIn) return [];
     return alignChordsToLyrics(audioData?.segments ?? [], lyrics, audioData?.durationSec);
-  }, [usingUg, audioData?.segments, lyrics, audioData?.durationSec]);
+  }, [isAudioOptIn, audioData?.segments, lyrics, audioData?.durationSec]);
 
-  const activeSegments = usingUg ? (ugSynced?.segments ?? []) : (audioData?.segments ?? []);
-  const sheetRows = usingUg ? (ugSynced?.rows ?? []) : audioRows;
+  const activeSegments = usingUg
+    ? (ugSynced?.segments ?? [])
+    : isAudioOptIn
+      ? (audioData?.segments ?? [])
+      : [];
+  const sheetRows = usingUg ? (ugSynced?.rows ?? []) : isAudioOptIn ? audioRows : [];
   const sheetIsSynced = usingUg ? Boolean(ugSynced?.synced) : true;
 
   const firstStaticUgChord = useMemo(() => {
@@ -167,22 +197,40 @@ export function ChordsPanel({
         ? ugSynced.segments
         : collectStaticChordSegments(ugSheet);
     }
-    return audioData?.segments ?? [];
-  }, [usingUg, ugSheet, ugSynced, audioData?.segments]);
+    return isAudioOptIn ? (audioData?.segments ?? []) : [];
+  }, [usingUg, ugSheet, ugSynced, isAudioOptIn, audioData?.segments]);
 
-  // Drive active chord index, lyric row, and progress bar without per-frame React renders.
+  // Steer the chord playhead with LyricClock so updates stay smooth alongside synced lyrics.
   useEffect(() => {
-    activeIndexRef.current = -1;
-    activeRowIdxRef.current = -1;
-    setActiveIndex(-1);
-    setActiveRowIdx(-1);
-    if (progressBarRef.current) progressBarRef.current.style.transform = 'scaleX(0)';
-    if (activeSegments.length === 0) return;
+    if (activeSegments.length === 0) {
+      activeIndexRef.current = -1;
+      activeRowIdxRef.current = -1;
+      setActiveIndex(-1);
+      setActiveRowIdx(-1);
+      if (progressBarRef.current) progressBarRef.current.style.transform = 'scaleX(0)';
+      return;
+    }
 
+    const startSec = getPlayhead()?.sec ?? 0;
+    const clock = new LyricClock(startSec * 1000);
+    let lastRawSec = startSec;
+    let discontinuity = 0;
     let rafId = 0;
+
     const tick = () => {
       const head = getPlayhead();
-      const sec = head?.sec ?? 0;
+      const rawSec = head?.sec ?? lastRawSec;
+      const now = performance.now();
+      let sec = rawSec;
+
+      if (!head || head.paused) {
+        clock.hold(rawSec * 1000, now);
+      } else {
+        if (rawSec < lastRawSec - 0.15 || rawSec > lastRawSec + 1) discontinuity++;
+        sec = clock.frame(now, Math.trunc(rawSec * 1000), now, discontinuity) / 1000;
+      }
+      lastRawSec = rawSec;
+
       const hit = chordAtTime(activeSegments, sec);
       if (progressBarRef.current) {
         progressBarRef.current.style.transform = `scaleX(${hit.progress.toFixed(4)})`;
@@ -200,7 +248,8 @@ export function ChordsPanel({
       }
       rafId = requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(tick);
+
+    tick();
     return () => cancelAnimationFrame(rafId);
   }, [activeSegments, sheetRows, sheetIsSynced]);
 
@@ -214,16 +263,27 @@ export function ChordsPanel({
     setVoicingIndex(0);
   }, [rawActiveChord, transpose, capo, ugSheet?.url]);
 
-  // Keep the active chord pill visible in the fallback timestamp grid unless user scrolled recently.
+  // Keep active timestamp grid pill inside its container without triggering self-scroll locks.
   useEffect(() => {
     if (variant !== 'full' || sheetRows.length > 0 || activeIndex < 0) return;
-    if (Date.now() - userScrolledAtRef.current < 3000) return;
+    if (gridManualPausedRef.current) return;
     const container = timelineRef.current;
     const el = container?.querySelector<HTMLElement>(`[data-chord-idx="${activeIndex}"]`);
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (!container || !el || typeof container.scrollTo !== 'function') return;
+    const containerRect = container.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const targetTop = Math.max(
+      0,
+      container.scrollTop + (elRect.top - containerRect.top) - (container.clientHeight - elRect.height) / 2,
+    );
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    container.scrollTo({ top: targetTop, behavior: reduced ? 'auto' : 'smooth' });
   }, [activeIndex, sheetRows.length, variant]);
 
-  const baseKey = usingUg ? ugSheet?.key ?? null : audioData?.key ?? null;
+  const baseKey = usingUg ? ugSheet?.key ?? null : isAudioOptIn ? audioData?.key ?? null : null;
   const baseScale = usingUg ? ugSheet?.scale ?? 'major' : audioData?.scale ?? 'major';
 
   const keyInfo = useMemo(() => {
@@ -261,22 +321,34 @@ export function ChordsPanel({
     ? sheetIsSynced
       ? 'UG Synced'
       : 'Ultimate Guitar'
-    : ugState.status === 'loading' && sourcePref !== 'audio'
+    : !isAudioOptIn && ugState.status === 'loading'
       ? 'Searching UG...'
-      : analysis.status === 'ready'
-        ? 'Audio'
-        : analysis.status === 'analyzing'
-          ? 'Analyzing'
-          : analysis.status === 'live'
-            ? 'Live listen'
-            : 'Waiting';
+      : isAudioOptIn
+        ? analysis.status === 'ready'
+          ? 'Audio estimate'
+          : analysis.status === 'analyzing'
+            ? 'Analyzing'
+            : analysis.status === 'live'
+              ? 'Live listen'
+              : 'Audio estimate'
+        : 'Waiting';
 
   const isLoadingIndicator =
-    (sourcePref !== 'audio' && ugState.status === 'loading') ||
-    (shouldFallbackToAudio && analysis.status === 'analyzing');
+    (!isAudioOptIn && ugState.status === 'loading') ||
+    (isAudioOptIn && analysis.status === 'analyzing');
 
   const showNonStandardTuning =
     usingUg && ugSheet?.tuning && ugSheet.tuning !== 'E A D G B E';
+
+  const canSwitchBackToUg =
+    isAudioOptIn && ugState.status === 'ready' && ugSheet !== null && !ugSynced?.versionMismatch;
+
+  const unavailableMessage =
+    versionMismatch || ugState.missingReason === 'version'
+      ? 'Chords for this version of the track are not available.'
+      : ugState.status === 'error'
+        ? 'Could not load chords from Ultimate Guitar right now.'
+        : 'No chord sheet is available for this track yet.';
 
   const stepTranspose = (delta: number) =>
     setTranspose((prev) => Math.max(MIN_TRANSPOSE, Math.min(MAX_TRANSPOSE, prev + delta)));
@@ -286,7 +358,7 @@ export function ChordsPanel({
   const handleToggleSource = () => {
     if (usingUg) {
       setSourcePref('audio');
-    } else if (ugState.status === 'ready' && ugSheet) {
+    } else if (canSwitchBackToUg) {
       setSourcePref('ultimate-guitar');
     }
   };
@@ -296,6 +368,89 @@ export function ChordsPanel({
       <div className="flex flex-1 flex-col items-center justify-center px-6 text-center text-white/65">
         <p className="type-title-3-emphasized text-white">No song playing</p>
         <p className="mt-1 type-callout">Play a track to see its guitar chords.</p>
+      </div>
+    );
+  }
+
+  if (chordsUnavailable && variant === 'strip') {
+    return (
+      <div
+        className="flex items-center justify-between gap-3 rounded-[14px] border border-white/12 bg-white/8 px-3.5 py-2.5 text-white backdrop-blur-md"
+        aria-label="Chords unavailable"
+      >
+        <span className="truncate type-callout text-white/75">
+          Chords not available for this version
+        </span>
+        <div className="flex flex-none items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSourcePref('audio')}
+            className="rounded-[8px] border border-white/14 bg-white/10 px-2.5 py-1 text-[11.5px] font-medium whitespace-nowrap text-white transition-colors hover:bg-white/18"
+          >
+            Try audio estimate
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              aria-label="Hide chords strip"
+              title="Hide chords strip"
+              onClick={onClose}
+              className="grid size-7 place-items-center rounded-[8px] text-white/75 transition-colors hover:bg-white/14 hover:text-white"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (chordsUnavailable) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="truncate type-title-3-emphasized text-white">Guitar Chords</span>
+          {onToggleWithLyrics && (
+            <button
+              type="button"
+              onClick={onToggleWithLyrics}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-white/14 bg-white/10 px-2.5 type-callout-medium text-white/85 transition-colors hover:bg-white/18 hover:text-white"
+            >
+              <Quote size={13} aria-hidden="true" />
+              With lyrics
+            </button>
+          )}
+        </div>
+
+        <div
+          className="flex min-h-0 flex-1 flex-col items-center justify-center rounded-[16px] border border-white/10 bg-white/5 px-6 text-center backdrop-blur-md"
+          aria-label="Chords unavailable"
+        >
+          <p className="type-title-3-emphasized text-white">Chords not available</p>
+          <p className="mt-1.5 max-w-[320px] type-callout text-white/65">{unavailableMessage}</p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {ugState.status === 'error' && ugTrack && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSourcePref('ultimate-guitar');
+                  chordSheetStore.request(ugTrack, true);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-white/18 bg-white/14 px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-white/22"
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSourcePref('audio')}
+              className="inline-flex h-9 items-center rounded-[10px] border border-white/14 bg-white/8 px-3.5 text-[13px] font-medium text-white/85 transition-colors hover:bg-white/16 hover:text-white"
+            >
+              Try audio estimate
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -397,11 +552,15 @@ export function ChordsPanel({
               {formatShift(transpose)} st
             </span>
           )}
-          {ugState.status === 'ready' && ugSheet ? (
+          {usingUg || canSwitchBackToUg ? (
             <button
               type="button"
-              aria-label={usingUg ? 'Switch chord source to Audio analysis' : 'Switch chord source to Ultimate Guitar'}
-              title={usingUg ? 'Using Ultimate Guitar. Click to switch to Audio analysis.' : 'Using Audio analysis. Click to switch to Ultimate Guitar.'}
+              aria-label={usingUg ? 'Switch chord source to Audio estimate' : 'Switch chord source to Ultimate Guitar'}
+              title={
+                usingUg
+                  ? 'Using Ultimate Guitar. Click to switch to audio estimate.'
+                  : 'Using local audio estimate. Click to switch back to Ultimate Guitar.'
+              }
               onClick={handleToggleSource}
               className="inline-flex items-center gap-1.5 rounded-pill border border-white/14 bg-white/8 px-2 py-0.5 text-[11px] font-medium text-white/80 transition-colors hover:bg-white/16 hover:text-white"
             >
@@ -418,21 +577,6 @@ export function ChordsPanel({
             <span className="rounded-[6px] border border-white/12 bg-white/6 px-1.5 py-0.5 text-[11px] font-medium text-white/65 tabular-nums">
               {ugSheet.tuning}
             </span>
-          )}
-          {ugState.status === 'error' && ugTrack && (
-            <button
-              type="button"
-              aria-label="Retry Ultimate Guitar search"
-              title={ugState.error ?? 'Ultimate Guitar lookup failed'}
-              onClick={() => {
-                setSourcePref('auto');
-                chordSheetStore.request(ugTrack, true);
-              }}
-              className="inline-flex items-center gap-1 rounded-[7px] border border-white/14 bg-white/8 px-2 py-0.5 text-[11px] font-medium text-white/75 transition-colors hover:bg-white/16 hover:text-white"
-            >
-              <RefreshCw size={11} aria-hidden="true" />
-              Retry UG
-            </button>
           )}
         </div>
 
@@ -614,9 +758,7 @@ export function ChordsPanel({
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 type-callout text-white/65">
               {usingUg && !sheetIsSynced ? (
-                <span>
-                  Click any chord below to preview its diagram.
-                </span>
+                <span>Click any chord below to preview its diagram.</span>
               ) : upcomingChords.length > 0 ? (
                 <>
                   <span>Next:</span>
@@ -630,8 +772,8 @@ export function ChordsPanel({
                   ))}
                 </>
               ) : isLoadingIndicator ? (
-                <span>{usingUg || sourcePref !== 'audio' ? 'Searching Ultimate Guitar...' : 'Analyzing audio for synced chords...'}</span>
-              ) : analysis.status === 'live' && !usingUg ? (
+                <span>{!isAudioOptIn ? 'Searching Ultimate Guitar...' : 'Analyzing audio for synced chords...'}</span>
+              ) : isAudioOptIn && analysis.status === 'live' ? (
                 <span>Listening live from the audio output.</span>
               ) : (
                 <span>End of progression</span>
@@ -651,7 +793,7 @@ export function ChordsPanel({
         </div>
       )}
 
-      {/* Primary Chord-over-Lyrics sheet; falls back to timestamp grid when track has no lyrics */}
+      {/* Primary Chord-over-Lyrics sheet; falls back to timestamp grid when opted-in audio has no lyrics */}
       {sheetRows.length > 0 ? (
         <ChordLyricsSheet
           rows={sheetRows}
@@ -667,8 +809,10 @@ export function ChordsPanel({
       ) : (
         <div
           ref={timelineRef}
-          onScroll={() => {
-            userScrolledAtRef.current = Date.now();
+          onWheel={pauseGridAutoScroll}
+          onTouchMove={pauseGridAutoScroll}
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) pauseGridAutoScroll();
           }}
           className="scrollbar-compact min-h-0 flex-1 overflow-y-auto pr-1"
           aria-label="Chord progression timeline"
@@ -707,9 +851,9 @@ export function ChordsPanel({
                 <>
                   <Loader2 size={18} className="animate-spin text-white/75" aria-hidden="true" />
                   <p className="mt-2 type-callout">
-                    {sourcePref !== 'audio' && ugState.status === 'loading'
+                    {!isAudioOptIn
                       ? 'Searching Ultimate Guitar for chord sheet...'
-                      : 'Building synced chord timeline locally...'}
+                      : 'Building estimated chord timeline locally...'}
                   </p>
                 </>
               ) : (

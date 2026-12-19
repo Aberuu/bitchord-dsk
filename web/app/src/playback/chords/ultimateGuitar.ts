@@ -111,12 +111,22 @@ function toCandidate(item: Record<string, unknown>): UgTabCandidate {
   };
 }
 
+const INCOMPATIBLE_VERSION_RE =
+  /\b(remix|sped\s*up|slowed|reverb|nightcore|8d\s*audio|8d|lo-?fi|karaoke|mashup|bootleg|chipmunk)\b/i;
+
+export function isIncompatibleVersionTitle(rawTitle: string): boolean {
+  return INCOMPATIBLE_VERSION_RE.test(rawTitle);
+}
+
 export function rankUgSearchResults(
   results: unknown[],
   queryTitle: string,
   queryArtist: string,
 ): UgTabCandidate[] {
   const hasArtist = normalizeMatchText(queryArtist).length > 0;
+  const queryLower = queryTitle.toLowerCase();
+  const wantsLive = /\blive\b/.test(queryLower);
+  const wantsAcoustic = /\b(acoustic|unplugged)\b/.test(queryLower);
   const scored = new Map<string, { candidate: UgTabCandidate; score: number }>();
 
   for (const raw of results) {
@@ -125,11 +135,16 @@ export function rankUgSearchResults(
     const titleSim = textSimilarity(queryTitle, candidate.title);
     const artistSim = hasArtist ? textSimilarity(queryArtist, candidate.artist) : 0;
 
-    if (titleSim < 0.35) continue;
-    if (hasArtist && artistSim === 0 && titleSim < 0.85) continue;
+    if (titleSim < 0.6) continue;
+    if (hasArtist && artistSim < 0.35) continue;
+
+    const candLower = candidate.title.toLowerCase();
+    const versionBonus =
+      (wantsLive && /\blive\b/.test(candLower) ? 10 : 0) +
+      (wantsAcoustic && /\b(acoustic|unplugged)\b/.test(candLower) ? 10 : 0);
 
     const quality = candidate.rating * Math.log10(Math.max(1, candidate.votes) + 10);
-    const score = titleSim * 50 + artistSim * 40 + quality * 3;
+    const score = titleSim * 50 + artistSim * 40 + quality * 3 + versionBonus;
     const prev = scored.get(candidate.url);
     if (!prev || score > prev.score) {
       scored.set(candidate.url, { candidate, score });
@@ -526,6 +541,7 @@ export async function fetchUltimateGuitarSheet(
   let targetUrl = options.versionUrl;
 
   if (!targetUrl) {
+    if (isIncompatibleVersionTitle(track.title)) return null;
     const combinedQuery = cleanArtist ? `${cleanTitle} ${cleanArtist}` : cleanTitle;
     candidates = await searchUgCandidates(combinedQuery, cleanTitle, cleanArtist);
     if (candidates.length === 0 && cleanArtist) {

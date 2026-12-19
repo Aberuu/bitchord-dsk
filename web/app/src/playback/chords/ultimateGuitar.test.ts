@@ -3,6 +3,7 @@ import {
   convertUgApplicature,
   decodeHtmlEntities,
   extractUgStore,
+  isIncompatibleVersionTitle,
   parseUgTabHtml,
   parseUgWikiContent,
   rankUgSearchResults,
@@ -72,6 +73,31 @@ describe('ultimateGuitar', () => {
     const ranked = rankUgSearchResults(results, 'Tarot', '.Feast');
     expect(ranked).toHaveLength(1);
     expect(ranked[0]!.url).toBe('https://tabs.ultimate-guitar.com/tab/-feast/tarot-chords-5463714');
+
+    // Rejects same-title tabs from unrelated artists under stricter threshold.
+    expect(
+      rankUgSearchResults(
+        [
+          {
+            id: 9,
+            type: 'Chords',
+            song_name: 'Tarot',
+            artist_name: 'Totally Different Band',
+            tab_url: 'https://tabs.ultimate-guitar.com/tab/tdb/tarot-chords-9',
+            rating: 5,
+            votes: 500,
+          },
+        ],
+        'Tarot',
+        '.Feast',
+      ),
+    ).toEqual([]);
+
+    expect(isIncompatibleVersionTitle('Tarot (Sped Up)')).toBe(true);
+    expect(isIncompatibleVersionTitle('Perfect - Slowed + Reverb')).toBe(true);
+    expect(isIncompatibleVersionTitle('Way Maker Remix')).toBe(true);
+    expect(isIncompatibleVersionTitle('Tarot')).toBe(false);
+    expect(isIncompatibleVersionTitle('Who You Say I Am (Live)')).toBe(false);
   });
 
   it('converts UG applicature arrays from high-e..low-E into BitChord [E..e] order with barre metadata', () => {
