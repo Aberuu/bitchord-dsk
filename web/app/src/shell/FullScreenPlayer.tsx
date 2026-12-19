@@ -1,4 +1,4 @@
-import { Cast, Maximize, Minimize, Search, Volume1, Volume2, X } from 'lucide-react';
+import { Cast, Guitar, Maximize, Minimize, Search, Volume1, Volume2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { LogoMark } from '@/components/icons/LogoMark';
@@ -29,6 +29,7 @@ import { sizedArtwork } from '@/lib/artwork';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { useHasVideo, useVideo } from '@/state/video';
+import { ChordsPanel } from './ChordsPanel';
 import { Credits, PageLink, pageLink } from './Lcd';
 import { LyricsPanel } from './LyricsPanel';
 import { MeshBackdrop } from './MeshBackdrop';
@@ -212,14 +213,16 @@ export function FullScreenPlayer({
   const setFullScreenSearchOpen = useUi((s) => s.setFullScreenSearchOpen);
   const setAudioOutputOpen = useUi((s) => s.setAudioOutputOpen);
   const setCastModalOpen = useUi((s) => s.setCastModalOpen);
+  const guitarChordsEnabled = useUi((s) => s.guitarChordsEnabled);
   const pipeline = useAudioPipeline();
   const castSupport = useCastSupport();
   const castSession = useCastSession();
   const video = useHasVideo(nowPlaying?.videoId);
 
-  const [panel, setPanel] = useState<'lyrics' | 'queue' | null>(() =>
+  const [panel, setPanel] = useState<'lyrics' | 'chords' | 'queue' | null>(() =>
     nowPlaying && useVideo.getState().videoId === nowPlaying.videoId ? null : 'lyrics',
   );
+  const [chordsWithLyrics, setChordsWithLyrics] = useState(false);
   const picked = useRef(false);
   const [idle, setIdle] = useState(false);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -236,11 +239,33 @@ export function FullScreenPlayer({
   }, [onExited]);
 
   const showLyrics = panel === 'lyrics';
+  const showChords = guitarChordsEnabled && panel === 'chords';
   const showQueue = panel === 'queue';
+  const chordsActive = showChords || (guitarChordsEnabled && showLyrics && chordsWithLyrics);
+
   const togglePanel = (p: 'lyrics' | 'queue') => {
     picked.current = true;
     setPanel((on) => (on === p ? null : p));
   };
+
+  const toggleChords = () => {
+    picked.current = true;
+    if (showChords) {
+      setPanel(null);
+    } else if (showLyrics && chordsWithLyrics) {
+      setChordsWithLyrics(false);
+    } else {
+      setChordsWithLyrics(false);
+      setPanel('chords');
+    }
+  };
+
+  useEffect(() => {
+    if (!guitarChordsEnabled) {
+      setChordsWithLyrics(false);
+      setPanel((prev) => (prev === 'chords' ? null : prev));
+    }
+  }, [guitarChordsEnabled]);
 
   useEffect(() => {
     if (video && !picked.current) setPanel(null);
@@ -303,7 +328,7 @@ export function FullScreenPlayer({
   if (!nowPlaying) return null;
   const { videoId, title, artist } = nowPlaying;
   const album = track?.album ?? null;
-  const column = showLyrics || showQueue;
+  const column = showLyrics || showChords || showQueue;
   const theater = video && !column;
   const hidden = theater && playing && idle && !fullScreenSearchOpen ? ' pointer-events-none opacity-0' : '';
   const corner = `${chrome} transition-[background-color,color,opacity] duration-300${hidden}`;
@@ -567,7 +592,35 @@ export function FullScreenPlayer({
 
         {showLyrics && (
           <section className="flex min-h-0 animate-fade-in self-stretch max-md:order-2" aria-label="Lyrics">
-            <LyricsPanel variant="full" />
+            {guitarChordsEnabled && chordsWithLyrics ? (
+              <div className="flex min-h-0 flex-1 flex-col gap-3">
+                <ChordsPanel
+                  variant="strip"
+                  onExpand={() => {
+                    setChordsWithLyrics(false);
+                    setPanel('chords');
+                  }}
+                  onClose={() => setChordsWithLyrics(false)}
+                />
+                <LyricsPanel variant="full" />
+              </div>
+            ) : (
+              <LyricsPanel variant="full" />
+            )}
+          </section>
+        )}
+        {showChords && (
+          <section
+            className="flex min-h-0 animate-fade-in flex-col self-stretch max-md:order-2"
+            aria-label="Guitar Chords"
+          >
+            <ChordsPanel
+              variant="full"
+              onToggleWithLyrics={() => {
+                setChordsWithLyrics(true);
+                setPanel('lyrics');
+              }}
+            />
           </section>
         )}
         {showQueue && (
@@ -580,12 +633,12 @@ export function FullScreenPlayer({
         )}
       </div>
 
-      {/* Bottom toolbar: Lyrics, hardware-gated Cast to TV (Image 1), Up Next + active audio output pill */}
+      {/* Bottom toolbar: Lyrics, optional Guitar Chords, hardware-gated Cast to TV, Up Next + active audio output pill */}
       <footer className={`relative z-1 flex flex-none flex-col items-center gap-1 pt-1 pb-4 transition-opacity duration-300${hidden}`}>
         <div
-          className={`flex w-[min(320px,82vw)] items-center px-4 ${
-            castSupport.supported ? 'justify-between' : 'justify-around'
-          }`}
+          className={`flex items-center px-4 ${
+            guitarChordsEnabled ? 'w-[min(360px,86vw)]' : 'w-[min(320px,82vw)]'
+          } ${castSupport.supported || guitarChordsEnabled ? 'justify-between' : 'justify-around'}`}
         >
           <button
             type="button"
@@ -598,6 +651,21 @@ export function FullScreenPlayer({
           >
             {showLyrics ? <LyricsActiveIcon size={19} /> : <LyricsIcon size={19} />}
           </button>
+
+          {guitarChordsEnabled && (
+            <button
+              type="button"
+              className={`grid size-10 place-items-center rounded-[11px] transition-colors ${
+                chordsActive ? 'bg-white/22 text-white' : 'text-white/70 hover:bg-white/12 hover:text-white'
+              }`}
+              aria-label="Guitar chords"
+              aria-pressed={chordsActive}
+              title="Guitar chords"
+              onClick={toggleChords}
+            >
+              <Guitar size={19} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
 
           {castSupport.supported && (
             <button

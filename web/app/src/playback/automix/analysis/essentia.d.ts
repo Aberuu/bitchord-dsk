@@ -16,6 +16,11 @@ declare module 'essentia.js/dist/essentia.js-core.es.js' {
     get(i: number): number;
     delete(): void;
   }
+  export interface EssentiaStringVector {
+    size(): number;
+    get(i: number): string;
+    delete(): void;
+  }
   export default class Essentia {
     constructor(wasmModule: unknown, isDebug?: boolean);
     version: string;
@@ -40,5 +45,23 @@ declare module 'essentia.js/dist/essentia.js-core.es.js' {
       profileType?: string,
       sampleRate?: number,
     ): { key: string; scale: 'major' | 'minor'; strength: number };
+    TonalExtractor(
+      signal: EssentiaVector,
+      frameSize?: number,
+      hopSize?: number,
+    ): {
+      chords_changes_rate: number;
+      chords_histogram: EssentiaVector;
+      chords_key: string;
+      chords_number_rate: number;
+      chords_progression: EssentiaStringVector;
+      chords_scale: 'major' | 'minor';
+      chords_strength: EssentiaVector;
+      hpcp: EssentiaVector;
+      hpcp_highres: EssentiaVector;
+      key_key: string;
+      key_scale: 'major' | 'minor';
+      key_strength: number;
+    };
   }
 }

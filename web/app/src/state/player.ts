@@ -545,6 +545,35 @@ export function getAudio(): HTMLAudioElement | null {
   return decks?.[active]?.audio ?? null;
 }
 
+/** The active audio element's current source URL, if one is loaded. */
+export function getActiveAudioSrc(): string | null {
+  return getAudio()?.currentSrc || null;
+}
+
+/** Connects a temporary read-only AnalyserNode to the master bus for live chord detection. */
+export function tapMasterAnalyser(): { ctx: AudioContext; node: AnalyserNode; release: () => void } | null {
+  const activeGraph = graph;
+  if (!activeGraph) return null;
+  const node = activeGraph.ctx.createAnalyser();
+  node.fftSize = 8192;
+  node.smoothingTimeConstant = 0.72;
+  activeGraph.master.connect(node);
+  let released = false;
+  return {
+    ctx: activeGraph.ctx,
+    node,
+    release: () => {
+      if (released) return;
+      released = true;
+      try {
+        activeGraph.master.disconnect(node);
+      } catch {
+        // Already disconnected during graph teardown.
+      }
+    },
+  };
+}
+
 export interface CastHooks {
   isConnected(): boolean;
   getPlayhead(): { sec: number; paused: boolean } | null;

@@ -588,7 +588,8 @@ export function useBitChordCloudSync(): void {
         state.backgroundStyle !== prev.backgroundStyle ||
         state.sidebarCompact !== prev.sidebarCompact ||
         state.windowStartupMode !== prev.windowStartupMode ||
-        state.minimizeToTray !== prev.minimizeToTray
+        state.minimizeToTray !== prev.minimizeToTray ||
+        state.guitarChordsEnabled !== prev.guitarChordsEnabled
       ) {
         if (!applyingRemoteSync) markLocalSettingsDirty(userId);
         scheduleSync();

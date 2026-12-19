@@ -201,6 +201,13 @@ export default function SettingsPage() {
         to: '/settings/appearance',
       },
       {
+        id: 'guitar-chords',
+        title: 'Guitar Chords (Hidden)',
+        subtitle: 'Synced guitar chords, fretboard diagrams, Transpose, and Smart Capo in Full Screen',
+        keywords: 'guitar chords chord gitar transpose capo fretboard diagram hidden experimental',
+        to: '/settings/appearance',
+      },
+      {
         id: 'downloads',
         title: 'Downloads',
         subtitle: 'Offline saved songs on this PC',

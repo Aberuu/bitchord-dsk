@@ -22,6 +22,8 @@ export default function AppearanceSettingsPage() {
   const setMinimizeToTray = useUi((s) => s.setMinimizeToTray);
   const windowStartupMode = useUi((s) => s.windowStartupMode);
   const setWindowStartupMode = useUi((s) => s.setWindowStartupMode);
+  const guitarChordsEnabled = useUi((s) => s.guitarChordsEnabled);
+  const setGuitarChordsEnabled = useUi((s) => s.setGuitarChordsEnabled);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
   const setShowNerdStats = usePlayer((s) => s.setShowNerdStats);
 
@@ -128,6 +130,16 @@ export default function AppearanceSettingsPage() {
             detail="Codec, bitrate, sample rate, and bit-perfect status under the artist in Now Playing."
             checked={showNerdStats}
             onChange={setShowNerdStats}
+          />
+        </section>
+
+        <h2 className={settingsUi.sectionHeader}>Hidden &amp; Experimental</h2>
+        <section className={settingsUi.group} aria-label="Hidden and experimental features">
+          <Toggle
+            label="Guitar Chords"
+            detail="Reveal a Guitar Chords button in the Full Screen player bottom bar with synced chords, fretboard diagrams, Transpose, and Capo."
+            checked={guitarChordsEnabled}
+            onChange={setGuitarChordsEnabled}
           />
         </section>
 

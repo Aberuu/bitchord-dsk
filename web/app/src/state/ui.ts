@@ -12,6 +12,7 @@ export interface PortableUiSettings {
   sidebarCompact: boolean;
   windowStartupMode: WindowStartupMode;
   minimizeToTray: boolean;
+  guitarChordsEnabled?: boolean;
 }
 
 interface UiState {
@@ -61,6 +62,8 @@ interface UiState {
   windowStartupMode: WindowStartupMode;
   setWindowStartupMode: (mode: WindowStartupMode) => void;
   syncWindowStartupModeFromDesktop: (mode: WindowStartupMode) => void;
+  guitarChordsEnabled: boolean;
+  setGuitarChordsEnabled: (enabled: boolean) => void;
 }
 
 const BANNER_KEY = 'bitchord:install-banner-dismissed';
@@ -69,6 +72,7 @@ const BACKGROUND_STYLE_KEY = 'bitchord:background-style';
 const TRAY_KEY = 'bitchord:minimize-to-tray';
 const WINDOW_STARTUP_KEY = 'bitchord:window-startup-mode';
 const SIDEBAR_COMPACT_KEY = 'bitchord:sidebar-compact';
+const GUITAR_CHORDS_ENABLED_KEY = 'bitchord:guitar-chords-enabled';
 
 function readTheme(): ThemePreference {
   const saved = localStorage.getItem(THEME_KEY);
@@ -92,6 +96,10 @@ function readWindowStartupMode(): WindowStartupMode {
 
 function readSidebarCompact(): boolean {
   return localStorage.getItem(SIDEBAR_COMPACT_KEY) === '1';
+}
+
+function readGuitarChordsEnabled(): boolean {
+  return localStorage.getItem(GUITAR_CHORDS_ENABLED_KEY) === '1';
 }
 
 export const useUi = create<UiState>()((set) => ({
@@ -178,6 +186,11 @@ export const useUi = create<UiState>()((set) => ({
     localStorage.setItem(WINDOW_STARTUP_KEY, mode);
     set({ windowStartupMode: mode });
   },
+  guitarChordsEnabled: readGuitarChordsEnabled(),
+  setGuitarChordsEnabled: (enabled) => {
+    localStorage.setItem(GUITAR_CHORDS_ENABLED_KEY, enabled ? '1' : '0');
+    set({ guitarChordsEnabled: enabled });
+  },
 }));
 
 if (import.meta.env.DEV) Object.assign(window, { __bcUi: useUi });
@@ -189,6 +202,7 @@ export function exportPortableUiSettings(state: UiState = useUi.getState()): Por
     sidebarCompact: state.sidebarCompact,
     windowStartupMode: state.windowStartupMode,
     minimizeToTray: state.minimizeToTray,
+    guitarChordsEnabled: state.guitarChordsEnabled,
   };
 }
 
@@ -215,5 +229,11 @@ export function applyPortableUiSettings(patch: Partial<PortableUiSettings> | nul
   }
   if (typeof patch.minimizeToTray === 'boolean' && patch.minimizeToTray !== store.minimizeToTray) {
     store.setMinimizeToTray(patch.minimizeToTray);
+  }
+  if (
+    typeof patch.guitarChordsEnabled === 'boolean' &&
+    patch.guitarChordsEnabled !== store.guitarChordsEnabled
+  ) {
+    store.setGuitarChordsEnabled(patch.guitarChordsEnabled);
   }
 }

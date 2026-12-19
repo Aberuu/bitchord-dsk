@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.70.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.70.1%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.71.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.71.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.70.1`
-> **BitChord Desktop v1.70.1 is now available for Windows!**
-> Introducing standalone **BitChord Accounts & Cross-Device Cloud Sync** powered by Supabase alongside hardened YouTube `googlevideo.com` header stripping, mid-stream direct-to-SABR recovery, and sanitized accessible player error notices.
+> ### 🎉 Release `v1.71.0`
+> **BitChord Desktop v1.71.0 is now available for Windows!**
+> Introducing an opt-in **Guitar Chords** view in Full Screen Player with synced Essentia.js chord & key timelines, live Web Audio fallback detection, interactive SVG fretboard diagrams, Transpose & Smart Capo controls, and side-by-side Lyrics mode.
 
 ---
 
@@ -29,10 +29,11 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.70.1`)
+## 🚦 Release & Feature Status (`v1.71.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
+| **Guitar Chords (Experimental)** | 🟢 Ready | Opt-in in Appearance Settings (`Hidden & Experimental`) + cloud sync; Essentia.js synced timeline (`chords.worker.ts`), live `AnalyserNode` fallback, SVG fretboard voicings, Transpose (`-6`..`+6`), Smart Capo, and `With lyrics` strip |
 | **BitChord Accounts & Cloud Sync** | 🟢 Ready | Supabase-backed accounts (`@username`/email login, OTP reset, DPAPI storage) + bidirectional sync for Custom Albums, Listening Stats, Taste Memory, and Settings |
 | **Audio Playback Engine** | 🟢 Ready | Low-latency Symphonia decoding + CPAL/WASAPI/ASIO & DSD (DoP) audio output |
 | **Audio Device Hotplugging**| 🟢 Ready | Dynamic runtime device detection, hot-swap, and device selection modal |
@@ -264,7 +265,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.70.1` (Current Release — `Z` Bump)
+### `v1.71.0` (Current Release — `A` Bump)
+- **Guitar Chords Panel & Full-Screen Integration:** Added an opt-in Guitar Chords button and panel in `FullScreenPlayer` (`ChordsPanel.tsx`) with both a standalone synced progression grid (click-to-seek + next chord preview) and a compact `With lyrics` strip above synced lyrics, toggled via `AppearanceSettingsPage` (`Hidden & Experimental`) and indexed in `SettingsPage` search.
+- **Synced Worker Analysis, Live Audio Fallback & Caching:** Added background Essentia.js `TonalExtractor` chord and key timeline extraction (`chords.worker.ts`, `chordAnalyzer.ts`) cached in IndexedDB (`chordsDb.ts`, up to 200 tracks), paired with a real-time Web Audio `AnalyserNode` chroma template detector (`tapMasterAnalyser`, `liveChordDetector.ts`) while tracks analyze or stream without direct decode.
+- **Fretboard Diagrams, Transpose, Smart Capo & Sync:** Added multi-voicing interactive SVG guitar diagrams (`GuitarDiagram.tsx`, `guitarVoicings.ts`), per-track Transpose (`-6` to `+6` semitones), Capo (`0` to `7`) with automatic Smart Capo suggestions, and cross-device preference sync (`guitarChordsEnabled` in `ui.ts` & `cloudSync.ts`, + unit tests).
+
+### `v1.70.1` (`Z` Bump)
 - **YouTube Stream Proxy Header Hardening:** Stripped Chromium WebView client hints (`sec-ch-ua*`, `cookie`, `dnt`, `priority`) for non-web YouTube playback clients (`VISIONOS`, `IOS`, `ANDROID_VR`, `ANDROID`) and added dedicated `WEB_REMIX` origin rules plus secret-redacted 401/403 proxy refusal logging (`core-youtube/src/proxy.rs`).
 - **Direct-to-SABR Stream Recovery:** Updated `YouTubeEngine` to remember mid-stream HTTP 401/403 direct refusals per track and recover automatically over SABR streaming, while preserving real stream errors when falling back across clients (+ expanded `youtubeFallback.test.ts`).
 - **Sanitized Error Notices & LCD Polish:** Added `errorSanitizer.ts` to redact loopback proxy URLs, tokens, and raw Shaka codes from player UI error messages across `player.ts` and `engine.ts`, and enhanced `Lcd` error readout accessibility (`role="status"`, `aria-live`, `title`, `select-none`, + `Lcd.test.tsx`).

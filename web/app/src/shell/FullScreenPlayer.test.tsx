@@ -74,6 +74,31 @@ vi.mock('./LyricsPanel', () => ({
   LyricsPanel: () => <div data-testid="mock-lyrics" />,
 }));
 
+vi.mock('./ChordsPanel', () => ({
+  ChordsPanel: ({
+    variant,
+    onToggleWithLyrics,
+    onClose,
+  }: {
+    variant: 'full' | 'strip';
+    onToggleWithLyrics?: () => void;
+    onClose?: () => void;
+  }) => (
+    <div data-testid={variant === 'strip' ? 'mock-chords-strip' : 'mock-chords-full'}>
+      {onToggleWithLyrics && (
+        <button type="button" onClick={onToggleWithLyrics}>
+          With lyrics
+        </button>
+      )}
+      {onClose && (
+        <button type="button" onClick={onClose}>
+          Close strip
+        </button>
+      )}
+    </div>
+  ),
+}));
+
 vi.mock('./MeshBackdrop', () => ({
   MeshBackdrop: () => <div data-testid="mock-mesh" />,
 }));
@@ -102,6 +127,7 @@ describe('FullScreenPlayer exit animation and Ctrl+K search', () => {
       fullScreenSearchOpen: false,
       castModalOpen: false,
       audioOutputOpen: false,
+      guitarChordsEnabled: false,
     });
     useCast.setState({
       support: { supported: false, reason: null, localIp: null, adapterName: null, protocols: [] },
@@ -362,5 +388,52 @@ describe('FullScreenPlayer exit animation and Ctrl+K search', () => {
     });
     expect(blockedEvent.defaultPrevented).toBe(false);
     expect(usePlayer.getState().volume).toBe(0.6);
+  });
+
+  it('hides the Guitar chords button until enabled in settings and supports full panel and With lyrics strip', () => {
+    renderFs(false);
+    expect(host.querySelector('footer button[aria-label="Guitar chords"]')).toBeNull();
+
+    // Enable hidden feature.
+    act(() => {
+      useUi.setState({ guitarChordsEnabled: true });
+    });
+    const chordsBtn = host.querySelector<HTMLButtonElement>('footer button[aria-label="Guitar chords"]')!;
+    expect(chordsBtn).toBeTruthy();
+    expect(chordsBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Open full Guitar Chords panel.
+    act(() => {
+      chordsBtn.click();
+    });
+    expect(host.querySelector('[data-testid="mock-chords-full"]')).not.toBeNull();
+    expect(chordsBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Switch to With lyrics strip alongside synced lyrics.
+    const withLyricsBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'With lyrics')!;
+    act(() => {
+      withLyricsBtn.click();
+    });
+    expect(host.querySelector('[data-testid="mock-lyrics"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="mock-chords-strip"]')).not.toBeNull();
+    expect(chordsBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Clicking Guitar chords while strip is open closes the strip.
+    act(() => {
+      chordsBtn.click();
+    });
+    expect(host.querySelector('[data-testid="mock-chords-strip"]')).toBeNull();
+    expect(chordsBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Reopen full panel, then disable hidden setting: button and panel disappear cleanly.
+    act(() => {
+      chordsBtn.click();
+    });
+    expect(host.querySelector('[data-testid="mock-chords-full"]')).not.toBeNull();
+    act(() => {
+      useUi.setState({ guitarChordsEnabled: false });
+    });
+    expect(host.querySelector('footer button[aria-label="Guitar chords"]')).toBeNull();
+    expect(host.querySelector('[data-testid="mock-chords-full"]')).toBeNull();
   });
 });
