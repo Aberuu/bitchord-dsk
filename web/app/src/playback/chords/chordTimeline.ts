@@ -2,7 +2,7 @@ import { parseChordName, formatChord, shouldPreferFlats } from './guitarVoicings
 import type { ChordSegment } from './types';
 
 const SILENCE_RMS_THRESHOLD = 0.008;
-const MIN_SEGMENT_SEC = 0.65;
+const MIN_SEGMENT_SEC = 0.85;
 const SMOOTH_RADIUS_FRAMES = 3;
 
 export interface BuildTimelineInput {

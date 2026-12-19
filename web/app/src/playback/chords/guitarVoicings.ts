@@ -48,15 +48,34 @@ export function normalizePitchName(raw: string, preferFlats = false): string | n
   return preferFlats ? FLAT_NAMES[pc]! : SHARP_NAMES[pc]!;
 }
 
-export function parseChordName(chord: string): { rootPc: number; minor: boolean } | null {
+export interface ParsedChord {
+  rootPc: number;
+  minor: boolean;
+  suffix: string;
+  bassPc: number | null;
+}
+
+const CHORD_SUFFIX_RE = /^(?:m(?!aj)|maj|min|dim|aug|sus|add|M|\d|#\d+|b\d+|[+\-°o()]|\s)*$/;
+
+export function parseChordName(chord: string): ParsedChord | null {
   const trimmed = chord.trim();
-  if (!trimmed || trimmed === 'N.C.' || trimmed === 'N') return null;
-  const match = /^([A-G][#b]?)(m)?(?:maj|min|dim|aug|sus|add|\d|\/.*)*$/.exec(trimmed);
+  if (!trimmed || trimmed === 'N.C.' || trimmed === 'N' || trimmed === 'NC') return null;
+  const match = /^([A-G][#b]?)([^/\s]*?)(?:\/([A-G][#b]?))?$/.exec(trimmed);
   if (!match) return null;
   const rootPc = PITCH_CLASS_MAP[match[1]!];
   if (rootPc === undefined) return null;
-  const minor = match[2] === 'm' && !trimmed.startsWith(`${match[1]}maj`);
-  return { rootPc, minor };
+  const suffix = match[2] ?? '';
+  if (suffix && !CHORD_SUFFIX_RE.test(suffix)) return null;
+  let bassPc: number | null = null;
+  if (match[3]) {
+    const parsedBass = PITCH_CLASS_MAP[match[3]];
+    if (parsedBass === undefined) return null;
+    bassPc = parsedBass;
+  }
+  const minor = /^m(?!aj)/i.test(suffix) && !/^M/.test(suffix) && !/^min/i.test(suffix)
+    ? true
+    : /^min/i.test(suffix);
+  return { rootPc, minor, suffix, bassPc };
 }
 
 export function shouldPreferFlats(key: string, scale: 'major' | 'minor'): boolean {
@@ -73,7 +92,14 @@ export function formatChord(rootPc: number, minor: boolean, preferFlats = false)
 export function transposeChord(chord: string, semitones: number, preferFlats = false): string {
   const parsed = parseChordName(chord);
   if (!parsed) return 'N.C.';
-  return formatChord(parsed.rootPc + semitones, parsed.minor, preferFlats);
+  const names = preferFlats ? FLAT_NAMES : SHARP_NAMES;
+  const rootIdx = ((parsed.rootPc + semitones) % 12 + 12) % 12;
+  const root = names[rootIdx]!;
+  const bass =
+    parsed.bassPc !== null
+      ? `/${names[((parsed.bassPc + semitones) % 12 + 12) % 12]!}`
+      : '';
+  return `${root}${parsed.suffix}${bass}`;
 }
 
 export function transposeKey(
@@ -194,13 +220,112 @@ const VOICINGS: Record<string, GuitarVoicing[]> = {
     { label: 'Barre 2fr', frets: [-1, 2, 4, 4, 3, 2], fingers: [0, 1, 3, 4, 2, 1], baseFret: 2, barre: { fret: 2, fromString: 1, toString: 5 } },
     { label: 'Mini', frets: [-1, -1, 4, 4, 3, 2], fingers: [0, 0, 3, 4, 2, 1], baseFret: 1 },
   ],
+  'D/F#': [
+    { label: 'Open', frets: [2, 0, 0, 2, 3, 2], fingers: [1, 0, 0, 2, 4, 3], baseFret: 1 },
+    { label: 'Thumb bass', frets: [2, -1, 0, 2, 3, 2], fingers: [1, 0, 0, 2, 4, 3], baseFret: 1 },
+  ],
+  'G/B': [
+    { label: 'Open', frets: [-1, 2, 0, 0, 3, 3], fingers: [0, 1, 0, 0, 3, 4], baseFret: 1 },
+    { label: 'Simple', frets: [-1, 2, 0, 0, 0, 3], fingers: [0, 1, 0, 0, 0, 3], baseFret: 1 },
+  ],
+  'C/G': [
+    { label: 'Open', frets: [3, 3, 2, 0, 1, 0], fingers: [3, 4, 2, 0, 1, 0], baseFret: 1 },
+  ],
+  A7: [
+    { label: 'Open', frets: [-1, 0, 2, 0, 2, 0], fingers: [0, 0, 2, 0, 3, 0], baseFret: 1 },
+  ],
+  D7: [
+    { label: 'Open', frets: [-1, -1, 0, 2, 1, 2], fingers: [0, 0, 0, 2, 1, 3], baseFret: 1 },
+  ],
+  E7: [
+    { label: 'Open', frets: [0, 2, 0, 1, 0, 0], fingers: [0, 2, 0, 1, 0, 0], baseFret: 1 },
+  ],
+  G7: [
+    { label: 'Open', frets: [3, 2, 0, 0, 0, 1], fingers: [3, 2, 0, 0, 0, 1], baseFret: 1 },
+  ],
+  C7: [
+    { label: 'Open', frets: [-1, 3, 2, 3, 1, 0], fingers: [0, 3, 2, 4, 1, 0], baseFret: 1 },
+  ],
+  B7: [
+    { label: 'Open', frets: [-1, 2, 1, 2, 0, 2], fingers: [0, 2, 1, 3, 0, 4], baseFret: 1 },
+  ],
+  Am7: [
+    { label: 'Open', frets: [-1, 0, 2, 0, 1, 0], fingers: [0, 0, 2, 0, 1, 0], baseFret: 1 },
+  ],
+  Em7: [
+    { label: 'Open', frets: [0, 2, 2, 0, 3, 0], fingers: [0, 2, 3, 0, 4, 0], baseFret: 1 },
+    { label: '2-finger', frets: [0, 2, 0, 0, 0, 0], fingers: [0, 2, 0, 0, 0, 0], baseFret: 1 },
+  ],
+  Dm7: [
+    { label: 'Open', frets: [-1, -1, 0, 2, 1, 1], fingers: [0, 0, 0, 2, 1, 1], baseFret: 1, barre: { fret: 1, fromString: 4, toString: 5 } },
+  ],
+  Bm7: [
+    { label: 'Barre 2fr', frets: [-1, 2, 4, 2, 3, 2], fingers: [0, 1, 3, 1, 2, 1], baseFret: 2, barre: { fret: 2, fromString: 1, toString: 5 } },
+    { label: 'Open alt', frets: [-1, 2, 0, 2, 0, 2], fingers: [0, 1, 0, 2, 0, 3], baseFret: 1 },
+  ],
+  'F#m7': [
+    { label: 'Barre 2fr', frets: [2, 4, 2, 2, 2, 2], fingers: [1, 3, 1, 1, 1, 1], baseFret: 2, barre: { fret: 2, fromString: 0, toString: 5 } },
+  ],
+  Cmaj7: [
+    { label: 'Open', frets: [-1, 3, 2, 0, 0, 0], fingers: [0, 3, 2, 0, 0, 0], baseFret: 1 },
+  ],
+  Fmaj7: [
+    { label: 'Open', frets: [-1, -1, 3, 2, 1, 0], fingers: [0, 0, 3, 2, 1, 0], baseFret: 1 },
+  ],
+  Dmaj7: [
+    { label: 'Open', frets: [-1, -1, 0, 2, 2, 2], fingers: [0, 0, 0, 1, 1, 1], baseFret: 1, barre: { fret: 2, fromString: 3, toString: 5 } },
+  ],
+  Gmaj7: [
+    { label: 'Open', frets: [3, 2, 0, 0, 0, 2], fingers: [3, 2, 0, 0, 0, 1], baseFret: 1 },
+  ],
+  Asus4: [
+    { label: 'Open', frets: [-1, 0, 2, 2, 3, 0], fingers: [0, 0, 1, 2, 4, 0], baseFret: 1 },
+  ],
+  Dsus4: [
+    { label: 'Open', frets: [-1, -1, 0, 2, 3, 3], fingers: [0, 0, 0, 1, 3, 4], baseFret: 1 },
+  ],
+  Esus4: [
+    { label: 'Open', frets: [0, 2, 2, 2, 0, 0], fingers: [0, 2, 3, 4, 0, 0], baseFret: 1 },
+  ],
+  Asus2: [
+    { label: 'Open', frets: [-1, 0, 2, 2, 0, 0], fingers: [0, 0, 1, 2, 0, 0], baseFret: 1 },
+  ],
+  Dsus2: [
+    { label: 'Open', frets: [-1, -1, 0, 2, 3, 0], fingers: [0, 0, 0, 1, 3, 0], baseFret: 1 },
+  ],
+  Cadd9: [
+    { label: 'Open', frets: [-1, 3, 2, 0, 3, 3], fingers: [0, 2, 1, 0, 3, 4], baseFret: 1 },
+  ],
+  Gadd9: [
+    { label: 'Open', frets: [3, 0, 0, 2, 0, 3], fingers: [2, 0, 0, 1, 0, 3], baseFret: 1 },
+  ],
 };
 
-export function getVoicingsForChord(chord: string): GuitarVoicing[] {
-  const parsed = parseChordName(chord);
-  if (!parsed) return [];
-  const canonical = formatChord(parsed.rootPc, parsed.minor, false);
-  return VOICINGS[canonical] ?? [];
+export function getVoicingsForChord(
+  chord: string,
+  extraVoicings?: Record<string, GuitarVoicing[]>,
+): GuitarVoicing[] {
+  const trimmed = chord.trim();
+  if (!trimmed || trimmed === 'N.C.' || trimmed === 'N' || trimmed === 'NC') return [];
+  const parsed = parseChordName(trimmed);
+  if (!parsed) return extraVoicings?.[trimmed] ?? [];
+
+  const canonicalFull = transposeChord(trimmed, 0, false);
+  const flatFull = transposeChord(trimmed, 0, true);
+
+  if (extraVoicings) {
+    const direct =
+      extraVoicings[trimmed] ??
+      extraVoicings[canonicalFull] ??
+      extraVoicings[flatFull];
+    if (direct && direct.length > 0) return direct;
+  }
+
+  const exact = VOICINGS[canonicalFull];
+  if (exact && exact.length > 0) return exact;
+
+  const baseTriad = formatChord(parsed.rootPc, parsed.minor, false);
+  return VOICINGS[baseTriad] ?? [];
 }
 
 export function suggestCapo(
@@ -223,7 +348,10 @@ export function suggestCapo(
     let easyDur = 0;
     for (const item of playable) {
       const shape = transposeChord(item.chord, shift, false);
-      if (EASY_OPEN_CHORDS.has(shape)) easyDur += item.dur;
+      const parsedShape = parseChordName(shape);
+      if (!parsedShape) continue;
+      const base = formatChord(parsedShape.rootPc, parsedShape.minor, false);
+      if (EASY_OPEN_CHORDS.has(base)) easyDur += item.dur;
     }
     return Math.round((easyDur / totalDur) * 100);
   };

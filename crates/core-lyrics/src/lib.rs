@@ -23,6 +23,8 @@ const LYRIC_HOSTS: &[&str] = &[
     "lyricsplus.prjktla.my.id",
     "lyricsplus.binimum.org",
     "translate.googleapis.com",
+    "www.ultimate-guitar.com",
+    "tabs.ultimate-guitar.com",
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -46,24 +48,16 @@ impl LyricsProxy {
 
     pub async fn fetch_lyrics(&self, params: HttpRequestParams) -> Result<HttpResponsePayload> {
         let parsed = Url::parse(&params.url)?;
-        let host = parsed.host_str().unwrap_or("");
-        if parsed.scheme() != "https" || !LYRIC_HOSTS.contains(&host) {
+        if !is_allowed_lyric_host(&parsed) {
             return Err(anyhow!(
                 "forbidden: lyrics.fetch does not serve {}",
                 parsed.origin().ascii_serialization()
             ));
         }
 
+        let host = parsed.host_str().unwrap_or("");
         let mut headers = build_headers(params.headers.as_ref());
-        // Match the browser extension's session rules for Apple Music and Musixmatch.
-        if host == "amp-api.music.apple.com" || host == "music.apple.com" {
-            headers.insert("origin", HeaderValue::from_static("https://music.apple.com"));
-            headers.insert("referer", HeaderValue::from_static("https://music.apple.com/"));
-        } else if host == "apic.musixmatch.com" || host == "www.musixmatch.com" {
-            if !headers.contains_key("cookie") {
-                headers.insert("cookie", HeaderValue::from_static("mxm_bab=AB"));
-            }
-        }
+        apply_host_headers(host, &mut headers);
 
         self.send(params, headers).await
     }
@@ -96,6 +90,41 @@ impl LyricsProxy {
     }
 }
 
+fn is_allowed_lyric_host(parsed: &Url) -> bool {
+    let host = parsed.host_str().unwrap_or("");
+    parsed.scheme() == "https" && LYRIC_HOSTS.contains(&host)
+}
+
+fn apply_host_headers(host: &str, headers: &mut HeaderMap) {
+    // Match session headers required by Apple Music, Musixmatch, and Ultimate Guitar.
+    if host == "amp-api.music.apple.com" || host == "music.apple.com" {
+        headers.insert("origin", HeaderValue::from_static("https://music.apple.com"));
+        headers.insert("referer", HeaderValue::from_static("https://music.apple.com/"));
+    } else if host == "apic.musixmatch.com" || host == "www.musixmatch.com" {
+        if !headers.contains_key("cookie") {
+            headers.insert("cookie", HeaderValue::from_static("mxm_bab=AB"));
+        }
+    } else if host == "www.ultimate-guitar.com" || host == "tabs.ultimate-guitar.com" {
+        if !headers.contains_key("accept") {
+            headers.insert(
+                "accept",
+                HeaderValue::from_static(
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                ),
+            );
+        }
+        if !headers.contains_key("accept-language") {
+            headers.insert("accept-language", HeaderValue::from_static("en-US,en;q=0.9"));
+        }
+        if host == "tabs.ultimate-guitar.com" && !headers.contains_key("referer") {
+            headers.insert(
+                "referer",
+                HeaderValue::from_static("https://www.ultimate-guitar.com/"),
+            );
+        }
+    }
+}
+
 fn build_headers(raw: Option<&HashMap<String, String>>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Some(map) = raw {
@@ -109,4 +138,49 @@ fn build_headers(raw: Option<&HashMap<String, String>>) -> HeaderMap {
         }
     }
     headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_ultimate_guitar_https_and_rejects_unlisted_or_http() {
+        let search = Url::parse("https://www.ultimate-guitar.com/search.php?value=tarot").unwrap();
+        let tab = Url::parse("https://tabs.ultimate-guitar.com/tab/-feast/tarot-chords-5463714").unwrap();
+        let http_tab = Url::parse("http://tabs.ultimate-guitar.com/tab/-feast/tarot-chords-5463714").unwrap();
+        let chordtela = Url::parse("https://www.chordtela.com/?s=tarot").unwrap();
+
+        assert!(is_allowed_lyric_host(&search));
+        assert!(is_allowed_lyric_host(&tab));
+        assert!(!is_allowed_lyric_host(&http_tab));
+        assert!(!is_allowed_lyric_host(&chordtela));
+    }
+
+    #[test]
+    fn sets_ug_headers_without_overwriting_caller_values() {
+        let mut tab_headers = HeaderMap::new();
+        apply_host_headers("tabs.ultimate-guitar.com", &mut tab_headers);
+        assert_eq!(
+            tab_headers.get("accept").and_then(|v| v.to_str().ok()),
+            Some("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        );
+        assert_eq!(
+            tab_headers.get("accept-language").and_then(|v| v.to_str().ok()),
+            Some("en-US,en;q=0.9")
+        );
+        assert_eq!(
+            tab_headers.get("referer").and_then(|v| v.to_str().ok()),
+            Some("https://www.ultimate-guitar.com/")
+        );
+
+        let mut search_headers = HeaderMap::new();
+        search_headers.insert("accept", HeaderValue::from_static("text/html"));
+        apply_host_headers("www.ultimate-guitar.com", &mut search_headers);
+        assert_eq!(
+            search_headers.get("accept").and_then(|v| v.to_str().ok()),
+            Some("text/html")
+        );
+        assert!(search_headers.get("referer").is_none());
+    }
 }

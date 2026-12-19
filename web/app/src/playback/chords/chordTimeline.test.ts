@@ -11,18 +11,33 @@ import {
 } from './guitarVoicings';
 
 describe('guitarVoicings', () => {
-  it('parses and transposes sharp, flat, minor, and N.C. chords across -6..+6 semitones', () => {
+  it('parses and transposes sharp, flat, minor, slash, extended, and N.C. chords across -6..+6 semitones', () => {
     expect(parseChordName('N.C.')).toBeNull();
-    expect(parseChordName('F#m')).toEqual({ rootPc: 6, minor: true });
-    expect(parseChordName('Bb')).toEqual({ rootPc: 10, minor: false });
+    expect(parseChordName('F#m')).toEqual({ rootPc: 6, minor: true, suffix: 'm', bassPc: null });
+    expect(parseChordName('Bb')).toEqual({ rootPc: 10, minor: false, suffix: '', bassPc: null });
+    expect(parseChordName('D/F#')).toEqual({ rootPc: 2, minor: false, suffix: '', bassPc: 6 });
+    expect(parseChordName('Cadd9')).toEqual({ rootPc: 0, minor: false, suffix: 'add9', bassPc: null });
     expect(transposeChord('E', 2, false)).toBe('F#');
     expect(transposeChord('C#m', -1, false)).toBe('Cm');
     expect(transposeChord('C', -3, true)).toBe('A');
     expect(transposeChord('G', 3, true)).toBe('Bb');
+    expect(transposeChord('D/F#', 2, false)).toBe('E/G#');
+    expect(transposeChord('Cadd9', 2, false)).toBe('Dadd9');
+    expect(transposeChord('Bm7', -2, false)).toBe('Am7');
     expect(transposeChord('N.C.', 4, false)).toBe('N.C.');
     expect(transposeChord('A', 6, true)).toBe('Eb');
     expect(transposeChord('A', -6, false)).toBe('D#');
     expect(transposeKey('C', 'major', 5)).toEqual({ key: 'F', scale: 'major', preferFlats: true });
+  });
+
+  it('prefers extra voicings (UG applicature) before local rich shapes and triad fallback', () => {
+    const customVoicing = [
+      { label: 'Custom', frets: [2, 5, 4, 2, 3, 2] as [number, number, number, number, number, number], fingers: [1, 4, 3, 1, 2, 1] as [number, number, number, number, number, number], baseFret: 2 },
+    ];
+    expect(getVoicingsForChord('D/F#', { 'D/F#': customVoicing })[0]!.label).toBe('Custom');
+    expect(getVoicingsForChord('D/F#')[0]!.label).toBe('Open');
+    expect(getVoicingsForChord('Cadd9')[0]!.frets).toEqual([-1, 3, 2, 0, 3, 3]);
+    expect(getVoicingsForChord('F#sus4').length).toBeGreaterThan(0);
   });
 
   it('provides valid 6-string voicings for all 24 major and minor chords and enharmonics', () => {

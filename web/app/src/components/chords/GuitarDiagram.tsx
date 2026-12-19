@@ -1,11 +1,12 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { getVoicingsForChord } from '@/playback/chords/guitarVoicings';
+import { getVoicingsForChord, type GuitarVoicing } from '@/playback/chords/guitarVoicings';
 
 interface GuitarDiagramProps {
   chord: string;
   voicingIndex?: number;
   onChangeVoicing?: (index: number) => void;
   size?: 'compact' | 'full';
+  extraVoicings?: Record<string, GuitarVoicing[]>;
 }
 
 const STRING_COUNT = 6;
@@ -16,9 +17,10 @@ export function GuitarDiagram({
   voicingIndex = 0,
   onChangeVoicing,
   size = 'full',
+  extraVoicings,
 }: GuitarDiagramProps) {
   const compact = size === 'compact';
-  const voicings = getVoicingsForChord(chord);
+  const voicings = getVoicingsForChord(chord, extraVoicings);
   const safeIndex = voicings.length > 0 ? ((voicingIndex % voicings.length) + voicings.length) % voicings.length : 0;
   const voicing = voicings[safeIndex] ?? null;
 

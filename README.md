@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.71.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.71.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.72.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.72.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.71.0`
-> **BitChord Desktop v1.71.0 is now available for Windows!**
-> Introducing an opt-in **Guitar Chords** view in Full Screen Player with synced Essentia.js chord & key timelines, live Web Audio fallback detection, interactive SVG fretboard diagrams, Transpose & Smart Capo controls, and side-by-side Lyrics mode.
+> ### 🎉 Release `v1.72.0`
+> **BitChord Desktop v1.72.0 is now available for Windows!**
+> Introducing **Ultimate Guitar Chord Sheets & Chord-over-Lyrics Sync** in the Full Screen Guitar Chords panel — with automatic audio fallback, clickable synced chord-above-lyrics scrolling, UG tab version selection, custom chord voicings, and Smart Capo support.
 
 ---
 
@@ -29,11 +29,11 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.71.0`)
+## 🚦 Release & Feature Status (`v1.72.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
-| **Guitar Chords (Experimental)** | 🟢 Ready | Opt-in in Appearance Settings (`Hidden & Experimental`) + cloud sync; Essentia.js synced timeline (`chords.worker.ts`), live `AnalyserNode` fallback, SVG fretboard voicings, Transpose (`-6`..`+6`), Smart Capo, and `With lyrics` strip |
+| **Guitar Chords (Experimental)** | 🟢 Ready | Opt-in in Appearance Settings (`Hidden & Experimental`) + cloud sync; Ultimate Guitar chord sheets (`core-lyrics` proxy + version picker + custom `applicature` voicings), synced Chord-over-Lyrics view (`ChordLyricsSheet`), Essentia.js & live `AnalyserNode` audio fallback, Transpose (`-6`..`+6`), Smart Capo, and `With lyrics` strip |
 | **BitChord Accounts & Cloud Sync** | 🟢 Ready | Supabase-backed accounts (`@username`/email login, OTP reset, DPAPI storage) + bidirectional sync for Custom Albums, Listening Stats, Taste Memory, and Settings |
 | **Audio Playback Engine** | 🟢 Ready | Low-latency Symphonia decoding + CPAL/WASAPI/ASIO & DSD (DoP) audio output |
 | **Audio Device Hotplugging**| 🟢 Ready | Dynamic runtime device detection, hot-swap, and device selection modal |
@@ -265,7 +265,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.71.0` (Current Release — `A` Bump)
+### `v1.72.0` (Current Release — `A` Bump)
+- **Ultimate Guitar Chord Sheets Integration:** Extended `core-lyrics` proxy rules for `www.ultimate-guitar.com` and `tabs.ultimate-guitar.com` (+ unit tests) and added `ultimateGuitar.ts` + `useChordSheet.ts` to search, rank, parse (`js-store`), switch tab versions (`v1`/`v2`/ratings), open tabs externally, and cache parsed sheets in IndexedDB v2 (`chordsDb.ts`, 7-day TTL / 200-track LRU).
+- **Synced Chord-over-Lyrics Sheet (`ChordLyricsSheet`):** Added interactive chord-above-lyrics alignment for both Ultimate Guitar sheets (`ugLyricsSync.ts`) and local audio chord timelines (`chordLyricsAlign.ts`), supporting timestamped section/instrumental dividers, active line auto-scroll, click-to-seek, and source switching (`Ultimate Guitar` ↔ `Audio analysis`).
+- **Expanded Voicings & Interactive Chord Preview:** Extended `guitarVoicings.ts`, `GuitarDiagram.tsx`, and `ChordsPanel.tsx` with tab-supplied `applicature` voicings, extended/slash chord fingerings, collapsible Diagram stage, and instant chord preview clicks (+ unit tests across `ultimateGuitar`, `ugLyricsSync`, `chordLyricsAlign`, and `ChordsPanel`).
+
+### `v1.71.0` (`A` Bump)
 - **Guitar Chords Panel & Full-Screen Integration:** Added an opt-in Guitar Chords button and panel in `FullScreenPlayer` (`ChordsPanel.tsx`) with both a standalone synced progression grid (click-to-seek + next chord preview) and a compact `With lyrics` strip above synced lyrics, toggled via `AppearanceSettingsPage` (`Hidden & Experimental`) and indexed in `SettingsPage` search.
 - **Synced Worker Analysis, Live Audio Fallback & Caching:** Added background Essentia.js `TonalExtractor` chord and key timeline extraction (`chords.worker.ts`, `chordAnalyzer.ts`) cached in IndexedDB (`chordsDb.ts`, up to 200 tracks), paired with a real-time Web Audio `AnalyserNode` chroma template detector (`tapMasterAnalyser`, `liveChordDetector.ts`) while tracks analyze or stream without direct decode.
 - **Fretboard Diagrams, Transpose, Smart Capo & Sync:** Added multi-voicing interactive SVG guitar diagrams (`GuitarDiagram.tsx`, `guitarVoicings.ts`), per-track Transpose (`-6` to `+6` semitones), Capo (`0` to `7`) with automatic Smart Capo suggestions, and cross-device preference sync (`guitarChordsEnabled` in `ui.ts` & `cloudSync.ts`, + unit tests).
