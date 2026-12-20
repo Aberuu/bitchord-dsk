@@ -4,10 +4,17 @@ import type { Track } from '@/data/music/types';
 import { desktopApi, type AddonConfig, type SourceCandidateTrack } from '@/desktop/tauriBridge';
 import {
   buildMatchTargetFromTrack,
+  clearPrefetchedSources,
+  filterJioSaavnCandidates,
+  getPrefetchedSource,
   hasLosslessOutputCapability,
+  listEligibleSourceIds,
   pickMatchingCandidate,
+  prefetchUpcomingSources,
+  resolveDownloadSource,
   resolveReplacementSource,
 } from '@/playback/sourceResolver';
+import { isDashStream } from '@/state/player';
 import { useSources } from '@/state/sources';
 
 const BASE_ADDON: AddonConfig = {
@@ -219,5 +226,176 @@ describe('sourceResolver & Track length tolerance', () => {
     expect(resolved).toBeNull();
     expect(searchSpy).toHaveBeenCalledTimes(1);
     expect(resolveSpy).not.toHaveBeenCalled();
+  });
+
+  it('unlocks checkValidLossless addons on Bluetooth outputs just like ReChord v1.30.1', () => {
+    useSources.setState({
+      loaded: true,
+      addons: [{ ...BASE_ADDON, checkValidLossless: true }],
+      jiosaavnEnabled: false,
+      trackLengthToleranceSec: 5,
+    });
+
+    const eligible = listEligibleSourceIds({
+      streamingQuality: 'lossless',
+      outputMode: 'shared',
+      activeDevice: {
+        id: 'bt-1',
+        name: 'WH-1000XM5',
+        isDefault: true,
+        backend: 'WASAPI',
+        supportsExclusive: false,
+        maxSampleRateHz: 48000,
+        kind: 'bluetooth',
+        isUsbDac: false,
+      },
+    });
+    expect(eligible).toEqual([BASE_ADDON.id]);
+  });
+
+  it('continues checking remaining lossless addons when an earlier addon settles for a lossy transcode', async () => {
+    const addon2: AddonConfig = {
+      ...BASE_ADDON,
+      id: 'addon:hires-2',
+      name: 'Second FLAC Addon',
+      baseUrl: 'https://addon2.example.com',
+    };
+    useSources.setState({
+      loaded: true,
+      addons: [BASE_ADDON, addon2],
+      jiosaavnEnabled: false,
+      trackLengthToleranceSec: 5,
+    });
+
+    vi.spyOn(desktopApi, 'sourcesSearchSource').mockImplementation(async (sourceId) => [
+      makeCandidate({
+        id: `${sourceId}-trk`,
+        sourceId,
+        sourceName: sourceId === addon2.id ? addon2.name : BASE_ADDON.name,
+        lossless: sourceId === addon2.id,
+      }),
+    ]);
+
+    vi.spyOn(desktopApi, 'sourcesResolveCandidate').mockImplementation(async (cand) => ({
+      proxyUrl: `http://127.0.0.1:4444/tok/remote/${cand.id}`,
+      proxyKey: cand.id,
+      stream: {
+        sourceId: cand.sourceId,
+        sourceName: cand.sourceName,
+        trackId: cand.id,
+        url: cand.sourceId === addon2.id ? 'https://cdn.example.com/song.flac' : 'https://cdn.example.com/song.128.mp3',
+        headers: {},
+        mimeType: cand.sourceId === addon2.id ? 'audio/flac' : 'audio/mpeg',
+        format: cand.sourceId === addon2.id ? 'flac' : 'mp3',
+        codec: cand.sourceId === addon2.id ? 'flac' : 'mp3',
+        bitrateKbps: cand.sourceId === addon2.id ? 1411 : 128,
+        sampleRateHz: 44100,
+        bitDepth: cand.sourceId === addon2.id ? 16 : null,
+        lossless: cand.sourceId === addon2.id,
+      },
+    }));
+
+    const resolved = await resolveReplacementSource(TARGET_TRACK, {
+      streamingQuality: 'lossless',
+      outputMode: 'shared',
+      activeDevice: null,
+    });
+
+    expect(resolved?.payload.stream.sourceId).toBe(addon2.id);
+    expect(resolved?.payload.stream.lossless).toBe(true);
+  });
+
+  it('enforces strict JioSaavn filtering (max 2s drift and conflicting album rejection)', () => {
+    const noAlbumTarget = buildMatchTargetFromTrack({ ...TARGET_TRACK, album: null });
+    const drifted = makeCandidate({ sourceId: 'jiosaavn', durationSec: 204, album: 'Album A' });
+    expect(filterJioSaavnCandidates([drifted], noAlbumTarget, 5)).toEqual([]);
+
+    const conflictA = makeCandidate({ id: 'a', sourceId: 'jiosaavn', durationSec: 200, album: 'Album A' });
+    const conflictB = makeCandidate({ id: 'b', sourceId: 'jiosaavn', durationSec: 201, album: 'Album B' });
+    expect(filterJioSaavnCandidates([conflictA, conflictB], noAlbumTarget, 5)).toEqual([]);
+
+    const exact = makeCandidate({ id: 'ok', sourceId: 'jiosaavn', durationSec: 201, album: 'Album A' });
+    expect(filterJioSaavnCandidates([exact], noAlbumTarget, 5).map((c) => c.id)).toEqual(['ok']);
+  });
+
+  it('resolves offline downloads only from addons with allowDownloads enabled', async () => {
+    const streamOnly: AddonConfig = { ...BASE_ADDON, id: 'addon:no-dl', allowDownloads: false };
+    const downloadable: AddonConfig = { ...BASE_ADDON, id: 'addon:dl', allowDownloads: true, checkValidLossless: true };
+    useSources.setState({
+      loaded: true,
+      addons: [streamOnly, downloadable],
+      jiosaavnEnabled: false,
+      trackLengthToleranceSec: 5,
+    });
+
+    const searchSpy = vi.spyOn(desktopApi, 'sourcesSearchSource').mockResolvedValue([
+      makeCandidate({ id: 'dl-1', sourceId: downloadable.id, sourceName: downloadable.name }),
+    ]);
+    vi.spyOn(desktopApi, 'sourcesResolveCandidate').mockResolvedValue({
+      proxyUrl: 'http://127.0.0.1:4444/tok/remote/dl-1',
+      proxyKey: 'dl-1',
+      stream: {
+        sourceId: downloadable.id,
+        sourceName: downloadable.name,
+        trackId: 'dl-1',
+        url: 'https://cdn.example.com/dl-1.flac',
+        headers: {},
+        mimeType: 'audio/flac',
+        format: 'flac',
+        codec: 'flac',
+        bitrateKbps: 1411,
+        sampleRateHz: 44100,
+        bitDepth: 16,
+        lossless: true,
+      },
+    });
+
+    const res = await resolveDownloadSource(TARGET_TRACK);
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchSpy.mock.calls[0]?.[0]).toBe(downloadable.id);
+    expect(res?.payload.stream.url).toBe('https://cdn.example.com/dl-1.flac');
+  });
+
+  it('prefetches upcoming tracks into look-ahead cache and detects DASH transports', async () => {
+    clearPrefetchedSources();
+    vi.spyOn(desktopApi, 'sourcesSearchSource').mockResolvedValue([makeCandidate()]);
+    vi.spyOn(desktopApi, 'sourcesResolveCandidate').mockResolvedValue({
+      proxyUrl: 'http://127.0.0.1:4444/tok/remote/dash-1',
+      proxyKey: 'dash-1',
+      stream: {
+        sourceId: BASE_ADDON.id,
+        sourceName: BASE_ADDON.name,
+        trackId: 'trk-1',
+        url: 'https://im-fa.manifest.tidal.com/1/manifests/opaque',
+        headers: {},
+        mimeType: 'application/dash+xml',
+        format: 'dash',
+        codec: 'flac',
+        bitrateKbps: 2800,
+        sampleRateHz: 96000,
+        bitDepth: 24,
+        lossless: true,
+        transport: 'dash',
+      },
+    });
+
+    await prefetchUpcomingSources([TARGET_TRACK], {
+      streamingQuality: 'lossless',
+      outputMode: 'shared',
+      activeDevice: null,
+    });
+    const hit = getPrefetchedSource(TARGET_TRACK.videoId, 'lossless');
+    expect(hit?.payload.stream.transport).toBe('dash');
+    expect(
+      isDashStream(
+        hit!.payload.stream.url,
+        hit!.payload.stream.mimeType,
+        hit!.payload.stream.format,
+        hit!.payload.stream.transport,
+      ),
+    ).toBe(true);
+
+    clearPrefetchedSources();
+    expect(getPrefetchedSource(TARGET_TRACK.videoId, 'lossless')).toBeNull();
   });
 });

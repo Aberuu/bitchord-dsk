@@ -227,6 +227,8 @@ export interface DownloadRequestPayload {
   mimeType: string;
   contentLength?: number | null;
   bitrateKbps?: number | null;
+  headers?: Record<string, string>;
+  transport?: 'hls' | 'dash' | null;
 }
 
 export interface DownloadProgress {
@@ -416,6 +418,7 @@ export interface AddonConfig {
   qualityOptions: AddonQualityOption[];
   allowDownloads: boolean;
   checkValidLossless: boolean;
+  searchMetadata?: boolean;
   bitchordAuth: boolean;
   version: string;
   defaultSettings: Record<string, string>;
@@ -484,6 +487,10 @@ export interface SourceCandidateTrack {
   sampleRateHz: number | null;
   bitDepth: number | null;
   lossless: boolean;
+  transport?: 'hls' | 'dash' | null;
+  hiRes?: boolean;
+  dolbyAtmos?: boolean;
+  qualityLabel?: string | null;
 }
 
 export interface ResolvedSourceStream {
@@ -499,6 +506,10 @@ export interface ResolvedSourceStream {
   sampleRateHz: number | null;
   bitDepth: number | null;
   lossless: boolean;
+  transport?: 'hls' | 'dash' | null;
+  hiRes?: boolean;
+  dolbyAtmos?: boolean;
+  qualityLabel?: string | null;
 }
 
 export interface RegisteredSourceStreamPayload {
@@ -777,15 +788,29 @@ export const desktopApi = {
     invoke<AddonProbeResult>('sources_identify_addon', { url, existingId: existingId ?? null }),
   sourcesProbeAddon: (addonId: string) =>
     invoke<AddonHealthStatus>('sources_probe_addon', { addonId }),
-  sourcesSearchSource: (sourceId: string, query: string, title?: string | null, artist?: string | null) =>
+  sourcesSearchSource: (
+    sourceId: string,
+    query: string,
+    title?: string | null,
+    artist?: string | null,
+    qualityTier?: 'lossless' | 'high' | 'normal' | null,
+  ) =>
     invoke<SourceCandidateTrack[]>('sources_search_source', {
       sourceId,
       query,
       title: title ?? null,
       artist: artist ?? null,
+      qualityTier: qualityTier ?? null,
     }),
-  sourcesResolveCandidate: (candidate: SourceCandidateTrack) =>
-    invoke<RegisteredSourceStreamPayload>('sources_resolve_candidate', { candidate }),
+  sourcesResolveCandidate: (
+    candidate: SourceCandidateTrack,
+    qualityTier?: 'lossless' | 'high' | 'normal' | null,
+  ) =>
+    invoke<RegisteredSourceStreamPayload>('sources_resolve_candidate', {
+      candidate,
+      qualityTier: qualityTier ?? null,
+    }),
+  sourcesClearAddonCaches: () => invoke<void>('sources_clear_addon_caches'),
 
   webdavTest: (url: string, username: string, password?: string | null) =>
     invoke<void>('webdav_test', { url, username, password: password ?? null }),

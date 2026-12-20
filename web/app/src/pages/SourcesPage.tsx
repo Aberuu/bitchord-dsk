@@ -7,6 +7,7 @@ import {
   Cloud,
   GripVertical,
   HardDrive,
+  ListPlus,
   Loader2,
   Plus,
   Puzzle,
@@ -27,6 +28,7 @@ import {
 import {
   AddonEditorModal,
   AddonQualityModal,
+  BulkAddonImportModal,
   JioSaavnConfirmModal,
   SmbModal,
   WebDavModal,
@@ -83,6 +85,7 @@ export default function SourcesPage() {
     open: false,
     editing: null,
   });
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [qualityPickerAddon, setQualityPickerAddon] = useState<AddonConfig | null>(null);
   const [confirmJioSaavn, setConfirmJioSaavn] = useState(false);
   const [webdavModalOpen, setWebdavModalOpen] = useState(false);
@@ -316,7 +319,7 @@ export default function SourcesPage() {
           <button
             type="button"
             onClick={() => setAddonEditorState({ open: true, editing: null })}
-            className="relative flex min-h-[60px] w-full cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-tracklist-hover"
+            className="relative flex min-h-[60px] w-full cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-tracklist-hover hairline-[48px]"
           >
             <span className="w-4 flex-none" aria-hidden="true" />
             <span className={settingsUi.iconPlain}>
@@ -326,6 +329,24 @@ export default function SourcesPage() {
               <span className="type-title-3 text-primary">Add an addon</span>
               <span className={settingsUi.rowDetail}>
                 Point BitChord at an addon server you host or were given a link to
+              </span>
+            </span>
+          </button>
+
+          {/* Bulk addon import row */}
+          <button
+            type="button"
+            onClick={() => setBulkImportOpen(true)}
+            className="relative flex min-h-[60px] w-full cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-tracklist-hover"
+          >
+            <span className="w-4 flex-none" aria-hidden="true" />
+            <span className={settingsUi.iconPlain}>
+              <ListPlus size={19} strokeWidth={2} aria-hidden="true" />
+            </span>
+            <span className={settingsUi.rowText}>
+              <span className="type-title-3 text-primary">Import addons in bulk</span>
+              <span className={settingsUi.rowDetail}>
+                Paste multiple addon URLs, one per line
               </span>
             </span>
           </button>
@@ -556,6 +577,10 @@ export default function SourcesPage() {
           editing={addonEditorState.editing}
           onDismiss={() => setAddonEditorState({ open: false, editing: null })}
         />
+      )}
+
+      {bulkImportOpen && (
+        <BulkAddonImportModal onDismiss={() => setBulkImportOpen(false)} />
       )}
 
       {qualityPickerAddon && (

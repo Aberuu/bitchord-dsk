@@ -6,13 +6,16 @@ pub mod smb;
 pub mod soundcloud;
 pub mod webdav;
 
-pub use addon::{identify_and_probe, probe_addon, resolve_addon_stream, search_addon};
+pub use addon::{
+    identify_and_probe, is_malformed_stream_url, probe_addon, resolve_addon_stream,
+    resolve_addon_stream_with_options, search_addon, search_addon_with_options, AddonRuntimeCache,
+};
 pub use fallback::probe_backup_clients;
 pub use jiosaavn::{decrypt_media_url, search_songs as search_jiosaavn, select_best_saavn_stream};
 pub use model::{
     addon_has_lossless_capability, codec_from_name, AddonHealthStatus, AddonProbeResult,
     BackupClientHealth, RemoteTrackItem, ResolvedSourceStream, SmbStatusView, SourceCandidateTrack,
-    SourcesSnapshot, WebDavStatusView,
+    SourcesSnapshot, StreamQualityTier, WebDavStatusView,
 };
 
 use anyhow::Result;
@@ -28,11 +31,20 @@ pub const MAX_TOLERANCE_SEC: u8 = 10;
 pub struct SourcesService {
     vault: Arc<SecretVault>,
     http: reqwest::Client,
+    addon_cache: AddonRuntimeCache,
 }
 
 impl SourcesService {
     pub fn new(vault: Arc<SecretVault>, http: reqwest::Client) -> Self {
-        Self { vault, http }
+        Self {
+            vault,
+            http,
+            addon_cache: AddonRuntimeCache::new(),
+        }
+    }
+
+    pub fn clear_addon_caches(&self) {
+        self.addon_cache.clear_all();
     }
 
     pub fn snapshot(&self) -> SourcesSnapshot {
@@ -40,6 +52,7 @@ impl SourcesService {
     }
 
     pub fn set_addons(&self, addons: Vec<StoredAddonConfig>) -> Result<SourcesSnapshot> {
+        self.addon_cache.clear_all();
         let next = self.vault.update(|data| {
             data.sources_addons = addons;
         })?;
@@ -96,6 +109,7 @@ impl SourcesService {
         query: &str,
         title: Option<&str>,
         artist: Option<&str>,
+        tier: StreamQualityTier,
     ) -> Result<Vec<SourceCandidateTrack>> {
         if source_id == "jiosaavn" {
             return search_jiosaavn(&self.http, query).await;
@@ -110,31 +124,39 @@ impl SourcesService {
             .into_iter()
             .find(|a| a.id == source_id)
             .ok_or_else(|| anyhow::anyhow!("Unknown source: {source_id}"))?;
-        search_addon(&self.http, &cfg, query, title, artist).await
+        search_addon_with_options(&self.http, Some(&self.addon_cache), &cfg, query, title, artist, tier).await
     }
 
     pub async fn resolve_candidate_stream(
         &self,
         candidate: &SourceCandidateTrack,
+        tier: StreamQualityTier,
     ) -> Result<ResolvedSourceStream> {
-        if let Some(url) = candidate.stream_url.as_ref().filter(|s| !s.is_empty()) {
-            return Ok(ResolvedSourceStream {
-                source_id: candidate.source_id.clone(),
-                source_name: candidate.source_name.clone(),
-                track_id: candidate.id.clone(),
-                url: url.clone(),
-                headers: candidate.headers.clone(),
-                mime_type: candidate.mime_type.clone(),
-                format: candidate.format.clone(),
-                codec: candidate.codec.clone(),
-                bitrate_kbps: candidate.bitrate_kbps,
-                sample_rate_hz: candidate.sample_rate_hz,
-                bit_depth: candidate.bit_depth,
-                lossless: candidate.lossless,
-            });
-        }
         if candidate.source_id == "soundcloud" {
             return soundcloud::resolve_stream(&self.http, candidate).await;
+        }
+        if candidate.source_id == "jiosaavn" {
+            if let Some(url) = candidate.stream_url.as_ref().filter(|s| !s.is_empty()) {
+                return Ok(ResolvedSourceStream {
+                    source_id: candidate.source_id.clone(),
+                    source_name: candidate.source_name.clone(),
+                    track_id: candidate.id.clone(),
+                    url: url.clone(),
+                    headers: candidate.headers.clone(),
+                    mime_type: candidate.mime_type.clone(),
+                    format: candidate.format.clone(),
+                    codec: candidate.codec.clone(),
+                    bitrate_kbps: candidate.bitrate_kbps,
+                    sample_rate_hz: candidate.sample_rate_hz,
+                    bit_depth: candidate.bit_depth,
+                    lossless: candidate.lossless,
+                    transport: candidate.transport.clone(),
+                    hi_res: candidate.hi_res,
+                    dolby_atmos: candidate.dolby_atmos,
+                    quality_label: candidate.quality_label.clone(),
+                });
+            }
+            return Err(anyhow::anyhow!("JioSaavn candidate had no stream URL"));
         }
         let cfg = self
             .vault
@@ -143,7 +165,15 @@ impl SourcesService {
             .into_iter()
             .find(|a| a.id == candidate.source_id)
             .ok_or_else(|| anyhow::anyhow!("Addon {} no longer exists", candidate.source_id))?;
-        resolve_addon_stream(&self.http, &cfg, candidate).await
+        resolve_addon_stream_with_options(
+            &self.http,
+            Some(&self.addon_cache),
+            &cfg,
+            candidate,
+            tier,
+            true,
+        )
+        .await
     }
 
     pub async fn test_webdav(&self, url: &str, username: &str, password: Option<&str>) -> Result<()> {

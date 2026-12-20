@@ -250,6 +250,10 @@ pub async fn search_songs(http: &reqwest::Client, query: &str) -> Result<Vec<Sou
                 sample_rate_hz: Some(44_100),
                 bit_depth: None,
                 lossless: false,
+                transport: None,
+                hi_res: false,
+                dolby_atmos: false,
+                quality_label: None,
             })
         })
         .collect();

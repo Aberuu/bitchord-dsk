@@ -52,9 +52,11 @@ function ModalFrame({ title, description, labelledBy, onDismiss, busy = false, c
 }
 
 const stackedBtn =
-  'flex min-h-[48px] w-full cursor-pointer items-center justify-center border-t border-divider/70 px-4 py-3 text-center type-title-3 transition-colors hover:bg-tracklist-hover disabled:cursor-not-allowed disabled:opacity-45';
+  'flex min-h-[48px] w-full cursor-pointer items-center justify-center border-t border-divider/70 px-4 py-3 text-center type-title-3 transition-colors hover:bg-tracklist-hover focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-key disabled:cursor-not-allowed disabled:opacity-45';
 const fieldInput =
-  'h-11 w-full rounded-[12px] border border-divider/60 bg-quinary px-3.5 type-body-reduced text-primary placeholder:text-tertiary focus:border-key focus:outline-none';
+  'h-11 w-full rounded-[12px] border border-divider/60 bg-quinary px-3.5 type-body-reduced text-primary placeholder:text-tertiary focus:border-key focus:ring-2 focus:ring-key/25 focus:outline-none';
+const fieldTextarea =
+  'min-h-[120px] w-full resize-y rounded-[12px] border border-divider/60 bg-quinary px-3.5 py-2.5 type-body-reduced text-primary placeholder:text-tertiary focus:border-key focus:ring-2 focus:ring-key/25 focus:outline-none';
 
 function StatusBanner({ ok, message }: { ok: boolean; message: string }) {
   return (
@@ -598,6 +600,168 @@ export function AddonQualityModal({
           className={`${stackedBtn} font-semibold text-primary`}
         >
           Cancel
+        </button>
+      </div>
+    </ModalFrame>
+  );
+}
+
+const MAX_BULK_ADDONS = 50;
+
+export function BulkAddonImportModal({ onDismiss }: { onDismiss: () => void }) {
+  const { identifyAddon, upsertAddon } = useSources.getState();
+
+  const [rawText, setRawText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ current: number; total: number } | null>(null);
+  const [summary, setSummary] = useState<{ ok: boolean; text: string } | null>(null);
+  const [failures, setFailures] = useState<string[]>([]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    textareaRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const entries = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'));
+
+  const canImport = !busy && entries.length > 0;
+
+  const handleImport = async () => {
+    if (!canImport) return;
+    if (entries.length > MAX_BULK_ADDONS) {
+      setSummary({
+        ok: false,
+        text: `Please import no more than ${MAX_BULK_ADDONS} URLs at a time.`,
+      });
+      setFailures([]);
+      return;
+    }
+
+    const batch = [...entries];
+    setBusy(true);
+    setSummary(null);
+    setFailures([]);
+
+    let added = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+    const seenInput = new Set<string>();
+    const knownBases = new Set(useSources.getState().addons.map((a) => a.baseUrl.toLowerCase()));
+
+    for (let i = 0; i < batch.length; i += 1) {
+      const rawUrl = batch[i]!;
+      setProgress({ current: i + 1, total: batch.length });
+
+      const dedupeKey = rawUrl.toLowerCase();
+      if (seenInput.has(dedupeKey)) {
+        skipped += 1;
+        continue;
+      }
+      seenInput.add(dedupeKey);
+
+      try {
+        const probe = await identifyAddon(rawUrl, null);
+        const normalizedBase = probe.config.baseUrl.toLowerCase();
+        if (knownBases.has(normalizedBase)) {
+          skipped += 1;
+          continue;
+        }
+        knownBases.add(normalizedBase);
+        await upsertAddon(probe.config, probe.health);
+        added += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`Line ${i + 1}: ${msg}`);
+      }
+    }
+
+    setProgress(null);
+    setSummary({
+      ok: errors.length === 0,
+      text: `Added ${added} · Skipped ${skipped} duplicates · ${errors.length} failed`,
+    });
+    setFailures(errors);
+    setBusy(false);
+  };
+
+  return (
+    <ModalFrame
+      title="Import addons in bulk"
+      description="Paste one addon URL per line. Each source is checked before it is added. Existing addons are skipped and your order is preserved."
+      labelledBy="bulk-addon-import-title"
+      onDismiss={onDismiss}
+      busy={busy}
+    >
+      <div className="px-4 pb-4">
+        <label htmlFor="bulk-addon-urls" className="mb-1.5 block type-callout-emphasized text-secondary">
+          Addon URLs
+        </label>
+        <textarea
+          id="bulk-addon-urls"
+          ref={textareaRef}
+          value={rawText}
+          onChange={(e) => {
+            setRawText(e.currentTarget.value);
+            setSummary(null);
+            setFailures([]);
+          }}
+          placeholder={'https://addon-one.example.com\nhttps://addon-two.example.com'}
+          disabled={busy}
+          rows={5}
+          className={fieldTextarea}
+        />
+        <p className="mt-1.5 type-callout text-secondary tabular-nums">
+          {entries.length} {entries.length === 1 ? 'URL' : 'URLs'} · Maximum {MAX_BULK_ADDONS} per import
+        </p>
+
+        {busy && progress && (
+          <div className="mt-3" role="status" aria-live="polite">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-quaternary">
+              <div
+                className="h-full bg-key transition-[width] duration-150"
+                style={{ width: `${Math.round((progress.current / progress.total) * 100)}%` }}
+              />
+            </div>
+            <p className="mt-1.5 type-callout text-secondary tabular-nums">
+              Checking {progress.current} of {progress.total}
+            </p>
+          </div>
+        )}
+
+        {summary && <StatusBanner ok={summary.ok} message={summary.text} />}
+
+        {failures.length > 0 && (
+          <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto rounded-[10px] bg-quinary px-3 py-2 text-left type-callout text-secondary">
+            {failures.slice(0, 8).map((line) => (
+              <li key={line} className="break-words">
+                {line}
+              </li>
+            ))}
+            {failures.length > 8 && (
+              <li className="text-tertiary">and {failures.length - 8} more</li>
+            )}
+          </ul>
+        )}
+      </div>
+      <div>
+        <button
+          type="button"
+          disabled={!canImport}
+          onClick={() => void handleImport()}
+          className={`${stackedBtn} ${canImport ? 'font-semibold text-key' : 'text-tertiary'}`}
+        >
+          {busy ? 'Importing…' : 'Import'}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onDismiss}
+          className={`${stackedBtn} font-semibold text-primary`}
+        >
+          {summary ? 'Done' : 'Cancel'}
         </button>
       </div>
     </ModalFrame>

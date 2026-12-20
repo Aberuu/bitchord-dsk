@@ -12,7 +12,7 @@ const QUALITY_OPTIONS: { id: StreamingQuality; title: string; detail: string }[]
   {
     id: 'lossless',
     title: 'Lossless / Highest Available',
-    detail: 'Prefer highest bitrate Opus (251) or native lossless local files without re-encoding.',
+    detail: 'Prefer enabled lossless addons (FLAC / Hi-Res) and local lossless files, falling back to Opus (251) on YouTube Music.',
   },
   {
     id: 'high',

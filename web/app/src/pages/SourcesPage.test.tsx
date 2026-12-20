@@ -279,4 +279,72 @@ describe('SourcesPage & Modals', () => {
     expect(host.textContent).toContain('65 ms');
     expect(host.textContent).toContain('JioSaavn');
   });
+
+  it('imports multiple addons in bulk, skipping comments/duplicates and reporting per-line failures', async () => {
+    const idSpy = vi.spyOn(desktopApi, 'sourcesIdentifyAddon').mockImplementation(async (rawUrl) => {
+      if (rawUrl.includes('broken')) {
+        throw new Error('HTTP 502');
+      }
+      const hostName = new URL(rawUrl).hostname;
+      return {
+        config: {
+          id: `addon:${hostName}`,
+          name: hostName === 'one.example.com' ? 'Addon One' : 'Addon Two',
+          baseUrl: `https://${hostName}`,
+          enabled: true,
+          pickedQuality: 'lossless',
+          qualityOptions: [{ value: 'lossless', label: 'FLAC Lossless' }],
+          allowDownloads: true,
+          checkValidLossless: false,
+          searchMetadata: true,
+          bitchordAuth: false,
+          version: '1.0.0',
+          defaultSettings: {},
+        },
+        health: { state: 'ok', detail: 'Lossless · 35 ms', latencyMs: 35 },
+      };
+    });
+
+    await renderPage();
+
+    const bulkBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Import addons in bulk'),
+    )!;
+    act(() => {
+      bulkBtn.click();
+    });
+
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea#bulk-addon-urls')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(
+        textarea,
+        [
+          '# comment line ignored',
+          'https://one.example.com',
+          'https://one.example.com',
+          'https://broken.example.com',
+          'https://two.example.com',
+        ].join('\n'),
+      );
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const importBtn = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (b) => b.textContent?.trim() === 'Import',
+    )!;
+    await act(async () => {
+      importBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(idSpy).toHaveBeenCalledTimes(3);
+    expect(useSources.getState().addons.map((a) => a.name)).toEqual(['Addon One', 'Addon Two']);
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Added 2 · Skipped 1 duplicates · 1 failed',
+    );
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Line 3: HTTP 502');
+  });
 });

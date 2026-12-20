@@ -536,7 +536,13 @@ describe('player track switch isolation & background lossless upgrade', () => {
     usePlayer.getState().playTrack(song, { title: 'Search', type: 'search' });
     await vi.advanceTimersByTimeAsync(250);
 
-    expect(searchSpy).toHaveBeenCalledWith('soundcloud', expect.stringMatching(/tarot/i), 'Tarot', '.Feast');
+    expect(searchSpy).toHaveBeenCalledWith(
+      'soundcloud',
+      expect.stringMatching(/tarot/i),
+      'Tarot',
+      '.Feast',
+      'lossless',
+    );
     expect(resolveSpy).toHaveBeenCalledTimes(1);
     expect(usePlayer.getState().status).toBe('playing');
     expect(usePlayer.getState().nowPlaying?.streamInfo).toContain('via SoundCloud');

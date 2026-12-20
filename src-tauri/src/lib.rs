@@ -387,6 +387,7 @@ pub fn run() {
             commands::sources_probe_addon,
             commands::sources_search_source,
             commands::sources_resolve_candidate,
+            commands::sources_clear_addon_caches,
             commands::webdav_test,
             commands::webdav_save,
             commands::webdav_disconnect,

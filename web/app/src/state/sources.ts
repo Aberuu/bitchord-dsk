@@ -10,6 +10,7 @@ import {
   type WebDavStatusView,
 } from '@/desktop/tauriBridge';
 import { queryClient } from '@/lib/queryClient';
+import { clearPrefetchedSources } from '@/playback/sourceResolver';
 
 export const DEFAULT_TRACK_LENGTH_TOLERANCE_SEC = 5;
 export const MIN_TRACK_LENGTH_TOLERANCE_SEC = 0;
@@ -115,7 +116,7 @@ function writeLocalFallback(
 
 export function addonHasLosslessCapability(config: AddonConfig): boolean {
   if (config.checkValidLossless) return true;
-  const check = (value: string) => /lossless|flac|hi-res|hires|alac/i.test(value);
+  const check = (value: string) => /lossless|flac|hi[-_ ]?res|hires|24[-_ ]?bit|alac|wav/i.test(value);
   if (check(config.name)) return true;
   return config.qualityOptions.some((o) => check(o.value) || check(o.label));
 }
@@ -171,6 +172,7 @@ export const useSources = create<SourcesStoreState>((set, get) => ({
   },
 
   async setAddonsOrderOrUpdate(next) {
+    clearPrefetchedSources();
     set({ addons: next });
     writeLocalFallback({ ...get(), addons: next });
     if (isTauriDesktop()) {

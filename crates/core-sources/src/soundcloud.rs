@@ -269,6 +269,10 @@ fn map_tracks(collection: Vec<RawTrack>) -> Vec<SourceCandidateTrack> {
                 sample_rate_hz: Some(44_100),
                 bit_depth: None,
                 lossless: false,
+                transport: if fmt == "hls" { Some("hls".to_string()) } else { None },
+                hi_res: false,
+                dolby_atmos: false,
+                quality_label: None,
             })
         })
         .collect()
@@ -398,6 +402,10 @@ pub async fn resolve_stream_with_client_id(
         sample_rate_hz: candidate.sample_rate_hz,
         bit_depth: candidate.bit_depth,
         lossless: false,
+        transport: candidate.transport.clone(),
+        hi_res: false,
+        dolby_atmos: false,
+        quality_label: None,
     })
 }
 

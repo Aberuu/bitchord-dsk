@@ -1,5 +1,7 @@
 import {
   artistNames,
+  hasConflictingAlbums,
+  isExactTitleMatch,
   queries as buildMatchQueries,
   score as scoreMatch,
   sharesArtist,
@@ -21,6 +23,11 @@ import { isExclusiveOutputMode } from '@/desktop/bitPerfectMode';
 import type { StreamingQuality } from '@/state/player';
 import { addonHasLosslessCapability, useSources } from '@/state/sources';
 
+const JIOSAAVN_MAX_DRIFT_SEC = 2;
+const PREFETCH_TTL_MS = 4 * 60 * 1000;
+const PREFETCH_MAX_ENTRIES = 16;
+const PREFETCH_QUEUE_DEPTH = 3;
+
 export interface ReplacementResolveOptions {
   streamingQuality: StreamingQuality;
   outputMode: OutputMode;
@@ -35,9 +42,63 @@ export interface ResolvedPlaybackSource {
   candidate: SourceCandidateTrack;
 }
 
+interface PrefetchCacheEntry {
+  value: ResolvedPlaybackSource;
+  expiresAtMs: number;
+}
+
+const prefetchedSources = new Map<string, PrefetchCacheEntry>();
+const prefetchInFlight = new Set<string>();
+let prefetchEpoch = 0;
+
+function prefetchKey(trackId: string, quality: StreamingQuality): string {
+  return `${trackId}::${quality}`;
+}
+
+export function clearPrefetchedSources(): void {
+  prefetchEpoch += 1;
+  prefetchedSources.clear();
+  prefetchInFlight.clear();
+}
+
+export function getPrefetchedSource(
+  trackId: string,
+  quality: StreamingQuality,
+): ResolvedPlaybackSource | null {
+  const key = prefetchKey(trackId, quality);
+  const entry = prefetchedSources.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAtMs) {
+    prefetchedSources.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function storePrefetchedSource(
+  trackId: string,
+  quality: StreamingQuality,
+  value: ResolvedPlaybackSource,
+): void {
+  const now = Date.now();
+  if (prefetchedSources.size >= PREFETCH_MAX_ENTRIES) {
+    for (const [k, entry] of prefetchedSources) {
+      if (entry.expiresAtMs <= now) prefetchedSources.delete(k);
+    }
+    if (prefetchedSources.size >= PREFETCH_MAX_ENTRIES) {
+      const oldest = prefetchedSources.keys().next().value;
+      if (oldest) prefetchedSources.delete(oldest);
+    }
+  }
+  prefetchedSources.set(prefetchKey(trackId, quality), {
+    value,
+    expiresAtMs: now + PREFETCH_TTL_MS,
+  });
+}
+
 /**
- * Determines whether the current desktop output route is capable of carrying
- * lossless audio without lossy Bluetooth re-encoding.
+ * Reports whether the active desktop audio route carries lossless PCM without
+ * lossy Bluetooth re-encoding. Used for diagnostics; never locks out addons.
  */
 export function hasLosslessOutputCapability(
   outputMode: OutputMode,
@@ -70,6 +131,33 @@ export function toMatchCandidate(candidate: SourceCandidateTrack): MatchCandidat
 }
 
 /**
+ * Enforces ReChord's strict JioSaavn verification: exact normalized title +
+ * version markers, shared artist, no conflicting albums, and max 2 s drift.
+ */
+export function filterJioSaavnCandidates(
+  candidates: SourceCandidateTrack[],
+  target: MatchTarget,
+  toleranceSec: number,
+): SourceCandidateTrack[] {
+  const wantedArtist = target.artist?.trim() ?? '';
+  if (!wantedArtist || target.durationSec == null || target.durationSec <= 0) {
+    return [];
+  }
+  const identityMatched = candidates.filter((cand) => {
+    const artist = cand.artist.trim();
+    if (!artist || artist.toLowerCase() === 'unknown artist') return false;
+    const matchCand = toMatchCandidate(cand);
+    return isExactTitleMatch(matchCand, target) && sharesArtist(wantedArtist, artist);
+  });
+  if (!identityMatched.length) return [];
+  if (hasConflictingAlbums(identityMatched.map(toMatchCandidate), target)) {
+    return [];
+  }
+  const maxDrift = Math.min(toleranceSec, JIOSAAVN_MAX_DRIFT_SEC);
+  return identityMatched.filter((cand) => withinSeconds(toMatchCandidate(cand), target, maxDrift));
+}
+
+/**
  * Picks the highest-scoring candidate matching [target] that obeys [toleranceSec],
  * shares an artist credit when known, and rejects short preview clips.
  */
@@ -77,13 +165,18 @@ export function pickMatchingCandidate(
   candidates: SourceCandidateTrack[],
   target: MatchTarget,
   toleranceSec: number,
+  options?: { preferLossless?: boolean; allowAtmos?: boolean },
 ): SourceCandidateTrack | null {
   let winner: SourceCandidateTrack | null = null;
   let winnerScore = -Infinity;
   const wantedArtist = target.artist?.trim() ?? '';
   const mustShareArtist = artistNames(wantedArtist).length > 0;
+  const preferLossless = options?.preferLossless ?? false;
+  const allowAtmos = options?.allowAtmos ?? false;
 
   for (const cand of candidates) {
+    if (!allowAtmos && cand.dolbyAtmos) continue;
+
     if (
       target.durationSec != null &&
       target.durationSec > 45 &&
@@ -106,12 +199,19 @@ export function pickMatchingCandidate(
     const points = scoreMatch(matchCand, target);
     if (points === null) continue;
 
-    if (target.durationSec != null && target.durationSec > 0 && cand.durationSec != null && cand.durationSec > 0) {
+    if (
+      target.durationSec != null &&
+      target.durationSec > 0 &&
+      cand.durationSec != null &&
+      cand.durationSec > 0
+    ) {
       if (!withinSeconds(matchCand, target, toleranceSec)) continue;
     }
 
-    if (points > winnerScore) {
-      winnerScore = points;
+    const qualityBonus = preferLossless ? (cand.hiRes ? 12 : cand.lossless ? 8 : 0) : 0;
+    const total = points + qualityBonus;
+    if (total > winnerScore) {
+      winnerScore = total;
       winner = cand;
     }
   }
@@ -120,9 +220,7 @@ export function pickMatchingCandidate(
 
 function shouldTryAddon(addon: AddonConfig, opts: ReplacementResolveOptions): boolean {
   if (!addon.enabled) return false;
-  if (addon.checkValidLossless && !hasLosslessOutputCapability(opts.outputMode, opts.activeDevice)) {
-    return false;
-  }
+  // ReChord v1.30.1 unlocks checkValidLossless so addons work on every output device.
   if (opts.streamingQuality === 'normal' && addonHasLosslessCapability(addon)) {
     return false;
   }
@@ -158,15 +256,13 @@ function withOptionalTimeout<T>(promise: Promise<T>, timeoutMs?: number): Promis
   });
 }
 
-/**
- * Resolves a pre-picked backup catalog [candidate] into a playable proxy stream.
- */
 export async function resolveCandidatePlaybackSource(
   candidate: SourceCandidateTrack,
+  streamingQuality: StreamingQuality = 'lossless',
 ): Promise<ResolvedPlaybackSource | null> {
   if (!isTauriDesktop()) return null;
   try {
-    const payload = await desktopApi.sourcesResolveCandidate(candidate);
+    const payload = await desktopApi.sourcesResolveCandidate(candidate, streamingQuality);
     return { payload, candidate };
   } catch {
     return null;
@@ -188,10 +284,20 @@ async function walkSourcesForTrack(
 
   const maxQueries = Math.max(1, opts.maxQueriesPerSource ?? 2);
   const queriesToRun = queryList.length ? queryList.slice(0, maxQueries) : [primaryQuery];
+  const wantsLossless = opts.streamingQuality === 'lossless';
 
   const runWalk = async (): Promise<ResolvedPlaybackSource | null> => {
-    for (const sourceId of candidateSourceIds) {
-      for (const q of queriesToRun) {
+    let bestLossyFallback: ResolvedPlaybackSource | null = null;
+
+    for (let sourceIndex = 0; sourceIndex < candidateSourceIds.length; sourceIndex += 1) {
+      const sourceId = candidateSourceIds[sourceIndex]!;
+      const isJioSaavn = sourceId === 'jiosaavn';
+      const sourceQueries =
+        isJioSaavn && target.artist?.trim()
+          ? queriesToRun.slice(0, 1)
+          : queriesToRun;
+
+      for (const q of sourceQueries) {
         if (opts.shouldCancel?.()) return null;
         let candidates: SourceCandidateTrack[] = [];
         try {
@@ -200,25 +306,45 @@ async function walkSourcesForTrack(
             q,
             track.title,
             target.artist ?? null,
+            opts.streamingQuality,
           );
         } catch {
           continue;
         }
         if (opts.shouldCancel?.()) return null;
 
-        const best = pickMatchingCandidate(candidates, target, toleranceSec);
+        const filtered = isJioSaavn
+          ? filterJioSaavnCandidates(candidates, target, toleranceSec)
+          : candidates;
+        const best = pickMatchingCandidate(filtered, target, toleranceSec, {
+          preferLossless: wantsLossless,
+          allowAtmos: false,
+        });
         if (!best) continue;
 
         try {
-          const payload = await desktopApi.sourcesResolveCandidate(best);
+          const payload = await desktopApi.sourcesResolveCandidate(best, opts.streamingQuality);
           if (opts.shouldCancel?.()) return null;
-          return { payload, candidate: best };
+          if (payload.stream.dolbyAtmos) continue;
+
+          const resolved: ResolvedPlaybackSource = { payload, candidate: best };
+          const hasRemainingAddon = candidateSourceIds
+            .slice(sourceIndex + 1)
+            .some((nextId) => nextId !== 'jiosaavn' && nextId !== 'soundcloud');
+          if (!wantsLossless || payload.stream.lossless || !hasRemainingAddon) {
+            return resolved;
+          }
+          // Hold a lossy transcode as fallback while checking remaining lossless addons.
+          if (!bestLossyFallback) {
+            bestLossyFallback = resolved;
+          }
+          break;
         } catch {
           continue;
         }
       }
     }
-    return null;
+    return bestLossyFallback;
   };
 
   return withOptionalTimeout(runWalk(), opts.timeoutMs).catch(() => null);
@@ -248,6 +374,84 @@ export async function resolveReplacementSource(
 }
 
 /**
+ * Prefetches up to 3 upcoming tracks in the queue into the look-ahead cache so
+ * lossless tracks start immediately on queue advance.
+ */
+export async function prefetchUpcomingSources(
+  tracks: readonly Track[],
+  opts: Omit<ReplacementResolveOptions, 'shouldCancel' | 'timeoutMs'>,
+): Promise<void> {
+  if (!isTauriDesktop() || !tracks.length) return;
+  const sources = useSources.getState();
+  if (!sources.loaded) {
+    await sources.loadFromBackend().catch(() => {});
+  }
+  const eligible = listEligibleSourceIds(opts);
+  if (!eligible.length) return;
+
+  const myEpoch = prefetchEpoch;
+  const upcoming = tracks
+    .filter(
+      (t) =>
+        t.videoId &&
+        !t.videoId.startsWith('local:') &&
+        !t.videoId.startsWith('remote:') &&
+        !t.videoId.startsWith('backup:'),
+    )
+    .slice(0, PREFETCH_QUEUE_DEPTH);
+
+  for (const track of upcoming) {
+    if (myEpoch !== prefetchEpoch) return;
+    const key = prefetchKey(track.videoId, opts.streamingQuality);
+    if (getPrefetchedSource(track.videoId, opts.streamingQuality) || prefetchInFlight.has(key)) {
+      continue;
+    }
+    prefetchInFlight.add(key);
+    try {
+      const resolved = await resolveReplacementSource(track, {
+        ...opts,
+        maxQueriesPerSource: 1,
+        timeoutMs: 12_000,
+        shouldCancel: () => myEpoch !== prefetchEpoch,
+      });
+      if (resolved && myEpoch === prefetchEpoch) {
+        storePrefetchedSource(track.videoId, opts.streamingQuality, resolved);
+      }
+    } finally {
+      prefetchInFlight.delete(key);
+    }
+  }
+}
+
+/**
+ * Resolves a lossless addon stream permitted for offline downloads (honoring
+ * each addon's `allowDownloads` flag while bypassing `checkValidLossless`).
+ */
+export async function resolveDownloadSource(
+  track: Track,
+  opts?: { timeoutMs?: number },
+): Promise<ResolvedPlaybackSource | null> {
+  if (!isTauriDesktop()) return null;
+  const sources = useSources.getState();
+  if (!sources.loaded) {
+    await sources.loadFromBackend().catch(() => {});
+  }
+  const { addons, trackLengthToleranceSec } = useSources.getState();
+  const downloadSourceIds = addons
+    .filter((a) => a.enabled && a.allowDownloads)
+    .map((a) => a.id);
+  if (!downloadSourceIds.length) return null;
+
+  return walkSourcesForTrack(track, downloadSourceIds, trackLengthToleranceSec, {
+    streamingQuality: 'lossless',
+    outputMode: 'shared',
+    activeDevice: null,
+    maxQueriesPerSource: 2,
+    timeoutMs: opts?.timeoutMs ?? 20_000,
+  });
+}
+
+/**
  * Emergency backup resolver when YouTube Music is unavailable or refuses all clients.
  * Tries any untried enabled addons followed by built-in SoundCloud and JioSaavn.
  */
@@ -274,21 +478,22 @@ export async function resolveBackupPlaybackSource(
     if (!skip.has(builtIn) && !ordered.includes(builtIn)) ordered.push(builtIn);
   }
 
-  // Emergency backup tolerates small radio/intro duration offsets while keeping preview rejection intact.
   const backupTolerance = Math.max(latestSources.trackLengthToleranceSec, 15);
   return walkSourcesForTrack(track, ordered, backupTolerance, opts);
 }
 
 export function extensionForResolvedStream(payload: RegisteredSourceStreamPayload): string | null {
   const stream = payload.stream;
+  const codec = stream.codec?.trim().toLowerCase();
+  if (codec === 'flac' || codec === 'wav' || codec === 'aiff' || codec === 'mp3') return codec;
   const fmt = stream.format?.trim().toLowerCase();
-  if (fmt) return fmt;
+  if (fmt && fmt !== 'dash' && fmt !== 'hls') return fmt;
   const mime = stream.mimeType?.toLowerCase() ?? '';
   if (mime.includes('flac')) return 'flac';
-  if (mime.includes('mp4') || mime.includes('aac')) return 'm4a';
+  if (mime.includes('wav')) return 'wav';
+  if (mime.includes('mp4') || mime.includes('aac') || mime.includes('alac')) return 'm4a';
   if (mime.includes('mpeg')) return 'mp3';
   if (mime.includes('ogg')) return 'ogg';
   if (mime.includes('opus') || mime.includes('webm')) return 'webm';
-  if (mime.includes('wav')) return 'wav';
   return null;
 }

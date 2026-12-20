@@ -223,6 +223,25 @@ export function matches(candidate: MatchCandidate, title: string, artist: string
   return score(candidate, { title, artist, durationSec }) !== null;
 }
 
+/** Exact normalized title core + version markers match without substring relaxation. */
+export function isExactTitleMatch(candidate: MatchCandidate, target: MatchTarget): boolean {
+  const wanted = parseTitle(target.title, target.artist ?? '');
+  const got = parseTitle(candidate.title, candidate.artist);
+  if (!wanted.core.trim() || !got.core.trim()) return false;
+  const coreMatches =
+    wanted.core === got.core ||
+    romajiOf(wanted.core) === romajiOf(got.core) ||
+    isTranslationMatch(wanted, got);
+  if (!coreMatches) return false;
+  const albumMarks = albumVersionMarkers(candidate.album);
+  const effectiveVersions = union(
+    got.versions,
+    intersect(albumMarks, NOVOCAL_TAKES),
+    intersect(albumMarks, wanted.versions),
+  );
+  return sameSet(wanted.versions, effectiveVersions);
+}
+
 /** TrackMatcher.hasConflictingAlbums. */
 export function hasConflictingAlbums(candidates: MatchCandidate[], target: MatchTarget): boolean {
   if (target.album?.trim()) return false;

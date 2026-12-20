@@ -118,6 +118,8 @@ pub struct StoredAddonConfig {
     #[serde(default)]
     pub check_valid_lossless: bool,
     #[serde(default)]
+    pub search_metadata: bool,
+    #[serde(default)]
     pub bitchord_auth: bool,
     #[serde(default)]
     pub version: String,

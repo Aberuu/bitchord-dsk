@@ -113,6 +113,33 @@ pub struct AddonProbeResult {
     pub health: AddonHealthStatus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamQualityTier {
+    #[default]
+    Lossless,
+    High,
+    Low,
+}
+
+impl StreamQualityTier {
+    pub fn from_streaming_quality(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("high") => Self::High,
+            Some("normal") | Some("low") => Self::Low,
+            _ => Self::Lossless,
+        }
+    }
+
+    pub fn as_wire_tier(self) -> &'static str {
+        match self {
+            Self::Lossless => "LOSSLESS",
+            Self::High => "HIGH",
+            Self::Low => "LOW",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceCandidateTrack {
@@ -136,6 +163,14 @@ pub struct SourceCandidateTrack {
     pub sample_rate_hz: Option<i64>,
     pub bit_depth: Option<i64>,
     pub lossless: bool,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub hi_res: bool,
+    #[serde(default)]
+    pub dolby_atmos: bool,
+    #[serde(default)]
+    pub quality_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +188,14 @@ pub struct ResolvedSourceStream {
     pub sample_rate_hz: Option<i64>,
     pub bit_depth: Option<i64>,
     pub lossless: bool,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub hi_res: bool,
+    #[serde(default)]
+    pub dolby_atmos: bool,
+    #[serde(default)]
+    pub quality_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,7 +267,14 @@ pub fn addon_has_lossless_capability(config: &StoredAddonConfig) -> bool {
     }
     let matches_lossless = |text: &str| {
         let lower = text.to_ascii_lowercase();
-        lower.contains("lossless") || lower.contains("flac") || lower.contains("hi-res") || lower.contains("hires")
+        lower.contains("lossless")
+            || lower.contains("flac")
+            || lower.contains("hi-res")
+            || lower.contains("hi_res")
+            || lower.contains("hires")
+            || lower.contains("24-bit")
+            || lower.contains("alac")
+            || lower.contains("wav")
     };
     if matches_lossless(&config.name) {
         return true;

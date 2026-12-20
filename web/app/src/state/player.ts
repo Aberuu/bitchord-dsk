@@ -19,8 +19,11 @@ import {
   parseBackupTrackVideoId,
 } from '@/data/music/backupCatalog';
 import {
+  clearPrefetchedSources,
   extensionForResolvedStream,
+  getPrefetchedSource,
   listEligibleSourceIds,
+  prefetchUpcomingSources,
   resolveBackupPlaybackSource,
   resolveCandidatePlaybackSource,
   resolveReplacementSource,
@@ -430,6 +433,7 @@ interface Deck {
   loadedTrackId: string | null;
   directUrlActive: boolean;
   hls?: import('hls.js').default | null;
+  shaka?: import('shaka-player/dist/shaka-player.compiled').default.Player | null;
 }
 
 let decks: Deck[] | null = null;
@@ -454,6 +458,11 @@ function silenceDeck(deck: Deck) {
     deck.hls.destroy();
     deck.hls = null;
   }
+  if (deck.shaka) {
+    const oldShaka = deck.shaka;
+    deck.shaka = null;
+    void oldShaka.destroy().catch(() => {});
+  }
   void deck.engine.stop().catch(() => {});
   if (deck.directUrlActive) {
     deck.audio.removeAttribute('src');
@@ -462,23 +471,81 @@ function silenceDeck(deck: Deck) {
   }
 }
 
-function isHlsStream(url: string, mimeType?: string | null, format?: string | null): boolean {
+function isHlsStream(
+  url: string,
+  mimeType?: string | null,
+  format?: string | null,
+  transport?: string | null,
+): boolean {
+  const tr = transport?.trim().toLowerCase() ?? '';
+  if (tr === 'hls') return true;
+  if (tr === 'dash') return false;
   const mime = mimeType?.toLowerCase() ?? '';
   const fmt = format?.trim().toLowerCase() ?? '';
   return mime.includes('mpegurl') || fmt === 'hls' || /\.m3u8(\?|$)/i.test(url);
 }
 
+export function isDashStream(
+  url: string,
+  mimeType?: string | null,
+  format?: string | null,
+  transport?: string | null,
+): boolean {
+  const tr = transport?.trim().toLowerCase() ?? '';
+  if (tr === 'dash') return true;
+  if (tr === 'hls') return false;
+  const mime = mimeType?.toLowerCase() ?? '';
+  const fmt = format?.trim().toLowerCase() ?? '';
+  return mime.includes('dash+xml') || fmt === 'dash' || /\.mpd(\?|$)/i.test(url);
+}
+
 async function attachAudioSource(
   deck: Deck,
   url: string,
-  opts?: { mimeType?: string | null; format?: string | null; originalUrl?: string | null },
+  opts?: {
+    mimeType?: string | null;
+    format?: string | null;
+    transport?: string | null;
+    originalUrl?: string | null;
+  },
 ): Promise<void> {
   if (deck.hls) {
     deck.hls.destroy();
     deck.hls = null;
   }
+  if (deck.shaka) {
+    const oldShaka = deck.shaka;
+    deck.shaka = null;
+    await oldShaka.destroy().catch(() => {});
+  }
   const rawForCheck = opts?.originalUrl || url;
-  if (!isHlsStream(rawForCheck, opts?.mimeType, opts?.format)) {
+  if (isDashStream(rawForCheck, opts?.mimeType, opts?.format, opts?.transport)) {
+    const { default: shaka } = await import('shaka-player/dist/shaka-player.compiled');
+    shaka.polyfill.installAll();
+    const shakaPlayer = new shaka.Player();
+    await shakaPlayer.attach(deck.audio);
+    shakaPlayer.configure({
+      abr: { enabled: true },
+      streaming: { bufferingGoal: 20, rebufferingGoal: 2 },
+    });
+    shakaPlayer.getNetworkingEngine()?.registerRequestFilter((_type, request) => {
+      request.uris = request.uris.map((u) => {
+        if (u.startsWith('http://127.0.0.1:') || u.startsWith('http://localhost:')) return u;
+        return proxyUrl(u);
+      });
+    });
+    deck.shaka = shakaPlayer;
+    try {
+      await shakaPlayer.load(url);
+    } catch (err) {
+      if (deck.shaka === shakaPlayer) deck.shaka = null;
+      await shakaPlayer.destroy().catch(() => {});
+      throw err;
+    }
+    return;
+  }
+
+  if (!isHlsStream(rawForCheck, opts?.mimeType, opts?.format, opts?.transport)) {
     deck.audio.src = url;
     return;
   }
@@ -851,6 +918,7 @@ function getDecks(): Promise<Deck[]> {
         loadedTrackId: null,
         directUrlActive: false,
         hls: null,
+        shaka: null,
       };
       engine.onFatal = (videoId, message) => {
         if (decks?.[active] !== deck || deck.loadedTrackId !== videoId) return;
@@ -1419,7 +1487,12 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const hasLoadedAudio = Boolean(audio && currentDeck?.loadedTrackId === nowPlaying.videoId);
     const audioHasError = Boolean(audio?.error);
     const missingDirectSrc = Boolean(
-      currentDeck?.directUrlActive && audio && !audio.currentSrc && !audio.src && !currentDeck.hls,
+      currentDeck?.directUrlActive &&
+        audio &&
+        !audio.currentSrc &&
+        !audio.src &&
+        !currentDeck.hls &&
+        !currentDeck.shaka,
     );
     const needsFreshLoad = !hasLoadedAudio || !audio || audioHasError || missingDirectSrc || status === 'error';
     const resuming = !wasLoopMixing && (needsFreshLoad || audio.paused);
@@ -1787,6 +1860,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   setStreamingQuality(streamingQuality) {
+    clearPrefetchedSources();
     set({ streamingQuality });
     saveSettings(get());
   },
@@ -2010,12 +2084,19 @@ function formatReplacementMeta(replacement: ResolvedPlaybackSource) {
   const { payload } = replacement;
   const streamMeta = payload.stream;
   const codecLabel =
-    streamMeta.codec ??
-    streamMeta.format?.toUpperCase() ??
+    streamMeta.codec?.toUpperCase() ??
+    (streamMeta.format && streamMeta.format.toLowerCase() !== 'dash' && streamMeta.format.toLowerCase() !== 'hls'
+      ? streamMeta.format.toUpperCase()
+      : null) ??
     (streamMeta.lossless ? 'FLAC' : 'Audio');
   const detailParts = [codecLabel];
-  if (streamMeta.bitrateKbps) detailParts.push(`${streamMeta.bitrateKbps} kbps`);
-  else if (streamMeta.sampleRateHz) detailParts.push(`${+(streamMeta.sampleRateHz / 1000).toFixed(1)} kHz`);
+  if (streamMeta.bitDepth && streamMeta.sampleRateHz) {
+    detailParts.push(`${streamMeta.bitDepth}-bit / ${+(streamMeta.sampleRateHz / 1000).toFixed(1)} kHz`);
+  } else if (streamMeta.sampleRateHz && streamMeta.lossless) {
+    detailParts.push(`${+(streamMeta.sampleRateHz / 1000).toFixed(1)} kHz`);
+  } else if (streamMeta.bitrateKbps) {
+    detailParts.push(`${streamMeta.bitrateKbps} kbps`);
+  }
   detailParts.push(`via ${streamMeta.sourceName}`);
   const streamStats: StreamStats & { client: string } = {
     codec: codecLabel,
@@ -2149,6 +2230,7 @@ async function beginAudioElementPlayback(params: {
   streamStats: (StreamStats & { client: string }) | null;
   mimeType?: string | null;
   format?: string | null;
+  transport?: string | null;
   originalUrl?: string | null;
 }): Promise<void> {
   const {
@@ -2163,6 +2245,7 @@ async function beginAudioElementPlayback(params: {
     streamStats,
     mimeType,
     format,
+    transport,
     originalUrl,
   } = params;
   if (token !== loadToken) return;
@@ -2170,7 +2253,7 @@ async function beginAudioElementPlayback(params: {
   await deck.engine.stop().catch(() => {});
   if (token !== loadToken) return;
   deck.directUrlActive = true;
-  await attachAudioSource(deck, url, { mimeType, format, originalUrl });
+  await attachAudioSource(deck, url, { mimeType, format, transport, originalUrl });
   if (token !== loadToken) {
     silenceDeck(deck);
     return;
@@ -2220,9 +2303,21 @@ async function tryPlayResolvedReplacement(params: {
   const { deck, entry, replacement, token, startSec, autoplay, exclusive, settings } = params;
   const trackId = entry.track.videoId;
   const { payload, streamMeta, codecLabel, streamInfo, streamStats } = formatReplacementMeta(replacement);
-  const hlsStream = isHlsStream(payload.stream.url, payload.stream.mimeType, payload.stream.format);
+  const hlsStream = isHlsStream(
+    payload.stream.url,
+    payload.stream.mimeType,
+    payload.stream.format,
+    payload.stream.transport,
+  );
+  const dashStream = isDashStream(
+    payload.stream.url,
+    payload.stream.mimeType,
+    payload.stream.format,
+    payload.stream.transport,
+  );
+  const adaptiveManifest = hlsStream || dashStream;
 
-  if (exclusive && !hlsStream) {
+  if (exclusive && !adaptiveManifest) {
     try {
       await beginNativeTrackPlayback({
         entry,
@@ -2263,6 +2358,7 @@ async function tryPlayResolvedReplacement(params: {
       streamStats,
       mimeType: payload.stream.mimeType,
       format: payload.stream.format,
+      transport: payload.stream.transport,
       originalUrl: payload.stream.url,
     });
     return true;
@@ -2303,9 +2399,21 @@ async function upgradeActiveTrackToSource(params: {
   if (!canStillUpgrade()) return;
 
   const { payload, streamMeta, codecLabel, streamInfo, streamStats } = formatReplacementMeta(replacement);
-  const hlsStream = isHlsStream(payload.stream.url, payload.stream.mimeType, payload.stream.format);
+  const hlsStream = isHlsStream(
+    payload.stream.url,
+    payload.stream.mimeType,
+    payload.stream.format,
+    payload.stream.transport,
+  );
+  const dashStream = isDashStream(
+    payload.stream.url,
+    payload.stream.mimeType,
+    payload.stream.format,
+    payload.stream.transport,
+  );
+  const adaptiveManifest = hlsStream || dashStream;
   const exclusive = isExclusiveOutputMode(settings?.outputMode);
-  if (exclusive && hlsStream) return;
+  if (exclusive && adaptiveManifest) return;
 
   if (exclusive) {
     try {
@@ -2418,6 +2526,7 @@ async function upgradeActiveTrackToSource(params: {
     await attachAudioSource(back, payload.proxyUrl, {
       mimeType: payload.stream.mimeType,
       format: payload.stream.format,
+      transport: payload.stream.transport,
       originalUrl: payload.stream.url,
     });
     if (aborted || !canStillUpgrade()) {
@@ -2774,6 +2883,24 @@ async function startAt(
         if (token !== loadToken) return;
       }
       const hasSources = listEligibleSourceIds(baseResolveOpts).length > 0;
+      const prefetched = hasSources
+        ? getPrefetchedSource(entry.track.videoId, baseResolveOpts.streamingQuality)
+        : null;
+
+      if (prefetched) {
+        const started = await tryPlayResolvedReplacement({
+          deck,
+          entry,
+          replacement: prefetched,
+          token,
+          startSec,
+          autoplay,
+          exclusive,
+          settings,
+        });
+        if (started) return;
+        attemptedSourceIds.add(prefetched.candidate.sourceId);
+      }
 
       if (hasSources && directSourceStream) {
         const replacement = await resolveReplacementSource(entry.track, {
@@ -2998,6 +3125,21 @@ function afterTrackStarted() {
     });
   }
   void refillAutoplay();
+  if (isTauriDesktop()) {
+    const latest = usePlayer.getState();
+    const upcomingTracks = latest.queue
+      .slice(latest.index + 1, latest.index + 4)
+      .map((item) => item.track);
+    if (upcomingTracks.length > 0) {
+      const devices = queryClient.getQueryData<AudioDeviceInfo[]>(DESKTOP_AUDIO_DEVICES_KEY) ?? [];
+      const activeDevice = devices.find((d) => d.isDefault) ?? null;
+      void prefetchUpcomingSources(upcomingTracks, {
+        streamingQuality: latest.streamingQuality,
+        outputMode: latest.desktopOutputMode,
+        activeDevice,
+      });
+    }
+  }
 }
 
 // ---- AutoPlay ---------------------------------------------------------------------

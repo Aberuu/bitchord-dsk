@@ -20,7 +20,7 @@ use core_playback::{
 };
 use core_sources::{
     AddonHealthStatus, AddonProbeResult, BackupClientHealth, RemoteTrackItem, ResolvedSourceStream,
-    SourceCandidateTrack, SourcesSnapshot,
+    SourceCandidateTrack, SourcesSnapshot, StreamQualityTier,
 };
 use core_stats::{
     save_file_bytes, BackupSummary, ListeningSampleInput, PeerDeviceSummary, PeerSyncResult,
@@ -1624,11 +1624,13 @@ pub async fn sources_search_source(
     query: String,
     title: Option<String>,
     artist: Option<String>,
+    quality_tier: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<SourceCandidateTrack>, String> {
+    let tier = StreamQualityTier::from_streaming_quality(quality_tier.as_deref());
     state
         .sources
-        .search_source(&source_id, &query, title.as_deref(), artist.as_deref())
+        .search_source(&source_id, &query, title.as_deref(), artist.as_deref(), tier)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1636,25 +1638,37 @@ pub async fn sources_search_source(
 #[tauri::command]
 pub async fn sources_resolve_candidate(
     candidate: SourceCandidateTrack,
+    quality_tier: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<RegisteredSourceStreamPayload, String> {
+    let tier = StreamQualityTier::from_streaming_quality(quality_tier.as_deref());
     let stream = state
         .sources
-        .resolve_candidate_stream(&candidate)
+        .resolve_candidate_stream(&candidate, tier)
         .await
         .map_err(|e| e.to_string())?;
+    let content_type_hint = stream.mime_type.clone().or_else(|| match stream.transport.as_deref() {
+        Some("dash") => Some("application/dash+xml".to_string()),
+        Some("hls") => Some("application/vnd.apple.mpegurl".to_string()),
+        _ => None,
+    });
     let proxy_key = stable_proxy_key("src", &format!("{}:{}:{}", stream.source_id, stream.track_id, stream.url));
     let proxy_url = state.proxy.register_http_target(
         proxy_key.clone(),
         stream.url.clone(),
         stream.headers.clone(),
-        stream.mime_type.clone(),
+        content_type_hint,
     );
     Ok(RegisteredSourceStreamPayload {
         proxy_url,
         proxy_key,
         stream,
     })
+}
+
+#[tauri::command]
+pub fn sources_clear_addon_caches(state: State<'_, AppState>) {
+    state.sources.clear_addon_caches();
 }
 
 #[tauri::command]

@@ -1,3 +1,5 @@
+mod manifest_download;
+
 use anyhow::{anyhow, Context, Result};
 use core_auth::app_data_dir;
 use lofty::config::WriteOptions;
@@ -9,6 +11,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -47,6 +50,10 @@ pub struct DownloadRequest {
     pub mime_type: String,
     pub content_length: Option<u64>,
     pub bitrate_kbps: Option<i64>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub transport: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,7 +208,27 @@ impl LibraryStore {
             error: None,
         });
 
-        let ext = ext_for_mime(&req.mime_type);
+        let parsed = Url::parse(&req.stream_url)?;
+        let transport = req
+            .transport
+            .as_deref()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                let lower_path = parsed.path().to_ascii_lowercase();
+                if lower_path.ends_with(".mpd") || req.mime_type.to_ascii_lowercase().contains("dash+xml") {
+                    Some("dash".to_string())
+                } else if lower_path.ends_with(".m3u8") || req.mime_type.to_ascii_lowercase().contains("mpegurl") {
+                    Some("hls".to_string())
+                } else {
+                    None
+                }
+            });
+
+        let ext = match transport.as_deref() {
+            Some("dash") | Some("hls") => "m4a",
+            _ => ext_for_mime_or_url(&req.mime_type, &parsed),
+        };
         let safe_id: String = req
             .video_id
             .chars()
@@ -213,61 +240,159 @@ impl LibraryStore {
         let target_path = self.downloads_dir.join(format!("{safe_id}.{ext}"));
         let tmp_path = target_path.with_extension(format!("{ext}.part"));
 
-        let parsed = Url::parse(&req.stream_url)?;
-        let is_visionos = parsed
-            .query_pairs()
-            .any(|(k, v)| k == "c" && v.eq_ignore_ascii_case("VISIONOS"));
+        let is_youtube_googlevideo = parsed
+            .host_str()
+            .is_some_and(|h| h == "googlevideo.com" || h.ends_with(".googlevideo.com"));
 
-        let mut bytes = Vec::new();
-        let mut at: u64 = 0;
-        let total = req.content_length.unwrap_or(0);
-        loop {
-            let mut chunk_url = parsed.clone();
-            let end = if total > 0 {
-                (at + CHUNK_BYTES).min(total).saturating_sub(1)
-            } else {
-                at + CHUNK_BYTES - 1
-            };
-            chunk_url
-                .query_pairs_mut()
-                .append_pair("range", &format!("{at}-{end}"));
+        let bytes = match transport.as_deref() {
+            Some("dash") => {
+                match manifest_download::download_dash_bytes(
+                    &self.http,
+                    &req.stream_url,
+                    &req.headers,
+                    |pct| {
+                        on_progress(DownloadProgress {
+                            video_id: req.video_id.clone(),
+                            status: "downloading".into(),
+                            progress: pct,
+                            error: None,
+                        });
+                    },
+                )
+                .await
+                {
+                    Ok(buf) => buf,
+                    Err(err) => {
+                        on_progress(DownloadProgress {
+                            video_id: req.video_id.clone(),
+                            status: "error".into(),
+                            progress: 0.0,
+                            error: Some(err.to_string()),
+                        });
+                        return Err(err);
+                    }
+                }
+            }
+            Some("hls") => {
+                match manifest_download::download_hls_bytes(
+                    &self.http,
+                    &req.stream_url,
+                    &req.headers,
+                    |pct| {
+                        on_progress(DownloadProgress {
+                            video_id: req.video_id.clone(),
+                            status: "downloading".into(),
+                            progress: pct,
+                            error: None,
+                        });
+                    },
+                )
+                .await
+                {
+                    Ok(buf) => buf,
+                    Err(err) => {
+                        on_progress(DownloadProgress {
+                            video_id: req.video_id.clone(),
+                            status: "error".into(),
+                            progress: 0.0,
+                            error: Some(err.to_string()),
+                        });
+                        return Err(err);
+                    }
+                }
+            }
+            _ if is_youtube_googlevideo => {
+                let is_visionos = parsed
+                    .query_pairs()
+                    .any(|(k, v)| k == "c" && v.eq_ignore_ascii_case("VISIONOS"));
 
-            let mut http_req = self.http.get(chunk_url);
-            if !is_visionos {
-                http_req = http_req
-                    .header("Origin", "https://www.youtube.com")
-                    .header("Referer", "https://www.youtube.com/");
+                let mut buf = Vec::new();
+                let mut at: u64 = 0;
+                let total = req.content_length.unwrap_or(0);
+                loop {
+                    let mut chunk_url = parsed.clone();
+                    let end = if total > 0 {
+                        (at + CHUNK_BYTES).min(total).saturating_sub(1)
+                    } else {
+                        at + CHUNK_BYTES - 1
+                    };
+                    chunk_url
+                        .query_pairs_mut()
+                        .append_pair("range", &format!("{at}-{end}"));
+
+                    let mut http_req = self.http.get(chunk_url);
+                    if !is_visionos {
+                        http_req = http_req
+                            .header("Origin", "https://www.youtube.com")
+                            .header("Referer", "https://www.youtube.com/");
+                    }
+                    let resp = http_req.send().await.context("download chunk request")?;
+                    if !resp.status().is_success() {
+                        let err_msg = format!("Download HTTP {}", resp.status().as_u16());
+                        on_progress(DownloadProgress {
+                            video_id: req.video_id.clone(),
+                            status: "error".into(),
+                            progress: 0.0,
+                            error: Some(err_msg.clone()),
+                        });
+                        return Err(anyhow!(err_msg));
+                    }
+                    let part = resp.bytes().await?;
+                    let n = part.len() as u64;
+                    buf.extend_from_slice(&part);
+                    at += n;
+                    let pct = if total > 0 {
+                        (at as f32 / total as f32).clamp(0.0, 0.95)
+                    } else {
+                        0.5
+                    };
+                    on_progress(DownloadProgress {
+                        video_id: req.video_id.clone(),
+                        status: "downloading".into(),
+                        progress: pct,
+                        error: None,
+                    });
+                    if n == 0 || (total > 0 && at >= total) || (total == 0 && n < CHUNK_BYTES) {
+                        break;
+                    }
+                }
+                buf
             }
-            let resp = http_req.send().await.context("download chunk request")?;
-            if !resp.status().is_success() {
-                let err_msg = format!("Download HTTP {}", resp.status().as_u16());
-                on_progress(DownloadProgress {
-                    video_id: req.video_id.clone(),
-                    status: "error".into(),
-                    progress: 0.0,
-                    error: Some(err_msg.clone()),
-                });
-                return Err(anyhow!(err_msg));
+            _ => {
+                let mut http_req = self.http.get(parsed.clone());
+                for (k, v) in &req.headers {
+                    http_req = http_req.header(k, v);
+                }
+                let mut resp = http_req.send().await.context("direct lossless download")?;
+                if !resp.status().is_success() {
+                    let err_msg = format!("Download HTTP {}", resp.status().as_u16());
+                    on_progress(DownloadProgress {
+                        video_id: req.video_id.clone(),
+                        status: "error".into(),
+                        progress: 0.0,
+                        error: Some(err_msg.clone()),
+                    });
+                    return Err(anyhow!(err_msg));
+                }
+                let total = resp.content_length().or(req.content_length).unwrap_or(0);
+                let mut buf = Vec::new();
+                while let Some(chunk) = resp.chunk().await? {
+                    buf.extend_from_slice(&chunk);
+                    let pct = if total > 0 {
+                        (buf.len() as f32 / total as f32).clamp(0.0, 0.95)
+                    } else {
+                        0.5
+                    };
+                    on_progress(DownloadProgress {
+                        video_id: req.video_id.clone(),
+                        status: "downloading".into(),
+                        progress: pct,
+                        error: None,
+                    });
+                }
+                buf
             }
-            let part = resp.bytes().await?;
-            let n = part.len() as u64;
-            bytes.extend_from_slice(&part);
-            at += n;
-            let pct = if total > 0 {
-                (at as f32 / total as f32).clamp(0.0, 0.95)
-            } else {
-                0.5
-            };
-            on_progress(DownloadProgress {
-                video_id: req.video_id.clone(),
-                status: "downloading".into(),
-                progress: pct,
-                error: None,
-            });
-            if n == 0 || (total > 0 && at >= total) || (total == 0 && n < CHUNK_BYTES) {
-                break;
-            }
-        }
+        };
 
         fs::write(&tmp_path, &bytes)?;
         let _ = fs::remove_file(&target_path);
@@ -602,17 +727,167 @@ fn embed_metadata(
     Ok(())
 }
 
-fn ext_for_mime(mime: &str) -> &'static str {
+fn ext_for_mime_or_url(mime: &str, url: &Url) -> &'static str {
     let lower = mime.to_lowercase();
     if lower.contains("flac") {
-        "flac"
-    } else if lower.contains("mp4") || lower.contains("aac") {
-        "m4a"
-    } else if lower.contains("ogg") {
-        "ogg"
-    } else if lower.contains("mpeg") || lower.contains("mp3") {
-        "mp3"
-    } else {
-        "webm"
+        return "flac";
+    }
+    if lower.contains("wav") || lower.contains("wave") {
+        return "wav";
+    }
+    if lower.contains("aiff") {
+        return "aiff";
+    }
+    if lower.contains("mp4") || lower.contains("aac") || lower.contains("alac") {
+        return "m4a";
+    }
+    if lower.contains("ogg") {
+        return "ogg";
+    }
+    if lower.contains("mpeg") || lower.contains("mp3") {
+        return "mp3";
+    }
+    if lower.contains("webm") || lower.contains("opus") {
+        return "webm";
+    }
+    match url
+        .path()
+        .rsplit('.')
+        .next()
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("flac") => "flac",
+        Some("wav") => "wav",
+        Some("aiff") | Some("aif") => "aiff",
+        Some("m4a") | Some("mp4") | Some("alac") => "m4a",
+        Some("mp3") => "mp3",
+        Some("ogg") => "ogg",
+        Some("opus") => "opus",
+        _ => "webm",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn downloads_direct_flac_without_youtube_range_or_origin() {
+        let app = Router::new().route(
+            "/audio/song.flac",
+            get(|headers: HeaderMap, uri: axum::http::Uri| async move {
+                assert!(uri.query().is_none(), "direct addon download must not append ?range=");
+                assert!(headers.get("origin").is_none());
+                assert_eq!(
+                    headers.get("x-test-auth").and_then(|v| v.to_str().ok()),
+                    Some("ok")
+                );
+                (StatusCode::OK, b"fLaCmock-audio-bytes".to_vec())
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bitchord-dl-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = LibraryStore::open_at(tmp.clone(), reqwest::Client::new()).unwrap();
+
+        let mut headers = HashMap::new();
+        headers.insert("x-test-auth".to_string(), "ok".to_string());
+        let item = store
+            .download_track(
+                DownloadRequest {
+                    video_id: "track-flac-1".to_string(),
+                    title: "Test FLAC".to_string(),
+                    artist: "Artist".to_string(),
+                    album: None,
+                    duration_sec: 180,
+                    artwork_url: None,
+                    stream_url: format!("http://127.0.0.1:{}/audio/song.flac", addr.port()),
+                    mime_type: "audio/flac".to_string(),
+                    content_length: None,
+                    bitrate_kbps: Some(1411),
+                    headers,
+                    transport: None,
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(item.format, "FLAC");
+        assert!(item.file_path.ends_with(".flac"));
+        assert_eq!(fs::read(&item.file_path).unwrap(), b"fLaCmock-audio-bytes");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn downloads_and_assembles_dash_flac_segments() {
+        let app = Router::new()
+            .route(
+                "/manifest",
+                get(|| async {
+                    r#"<MPD mediaPresentationDuration="PT8S"><Period><AdaptationSet>
+                        <Representation bandwidth="1411000" codecs="flac">
+                            <SegmentTemplate initialization="/seg/init.mp4" media="/seg/$Number$.m4s" timescale="1000" startNumber="1">
+                                <SegmentTimeline><S d="4000" r="1"/></SegmentTimeline>
+                            </SegmentTemplate>
+                        </Representation>
+                    </AdaptationSet></Period></MPD>"#
+                }),
+            )
+            .route("/seg/init.mp4", get(|| async { b"INIT".to_vec() }))
+            .route("/seg/1.m4s", get(|| async { b"SEG1".to_vec() }))
+            .route("/seg/2.m4s", get(|| async { b"SEG2".to_vec() }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bitchord-dl-dash-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = LibraryStore::open_at(tmp.clone(), reqwest::Client::new()).unwrap();
+
+        let item = store
+            .download_track(
+                DownloadRequest {
+                    video_id: "track-dash-1".to_string(),
+                    title: "DASH FLAC".to_string(),
+                    artist: "Artist".to_string(),
+                    album: None,
+                    duration_sec: 8,
+                    artwork_url: None,
+                    stream_url: format!("http://127.0.0.1:{}/manifest", addr.port()),
+                    mime_type: "application/dash+xml".to_string(),
+                    content_length: None,
+                    bitrate_kbps: Some(2400),
+                    headers: HashMap::new(),
+                    transport: Some("dash".to_string()),
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(item.format, "M4A");
+        assert_eq!(fs::read(&item.file_path).unwrap(), b"INITSEG1SEG2");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.73.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.73.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.80.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.80.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.73.0`
-> **BitChord Desktop v1.73.0 is now available for Windows!**
-> Introducing **Cross-Device YouTube Music Account Sync** for BitChord Accounts — securely encrypting and syncing your linked YouTube Music session across Windows PCs via AES-GCM cloud storage, automatic sign-in restore, conflict resolution, and quick one-click reconnect controls.
+> ### 🎉 Release `v1.80.0`
+> **BitChord Desktop v1.80.0 is now available for Windows!**
+> Introducing **Lossless & Hi-Res Addon Streaming (DASH/HLS)**, **Queue-Ahead Source Prefetching**, **Manifest-Based Offline Downloads** (`MPD`/`M3U8` segment assembly in `core-downloads`), and **Bulk Addon Import** (`SourcesPage`).
 
 ---
 
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.73.0`)
+## 🚦 Release & Feature Status (`v1.80.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -47,9 +47,9 @@
 | **Listen Together & Mobile Sync** | 🟢 Ready | WebSocket party synchronization, clock drift compensation, and mobile playback/stats sync |
 | **Auto-Updater & Version Gate** | 🟢 Ready | Built-in update checker, banner, and version gate (`updater.rs`) |
 | **Cast (CastV2 & DLNA)** | 🟢 Ready | Device discovery, media relay, and CastModal playback controls |
-| **External & Backup Sources** | 🟢 Ready | `core-sources` integration for SoundCloud (HLS/MP3), JioSaavn, WebDAV, SMB, and addons with playback & AutoPlay auto-fallback |
+| **External & Backup Sources** | 🟢 Ready | `core-sources` integration for SoundCloud (HLS/MP3), JioSaavn, WebDAV, SMB, and lossless/Hi-Res addons (quality tiers, `AddonRuntimeCache`, DASH/HLS transport, bulk URL import, and queue-ahead prefetching) |
 | **System Tray Preferences**| 🟢 Ready | Configurable close-to-tray behavior and tray controls |
-| **Offline Downloads** | 🟢 Ready | Local audio caching & metadata tagging (`core-downloads`) |
+| **Offline Downloads** | 🟢 Ready | Local audio caching & metadata tagging (`core-downloads`) with DASH/HLS manifest segment assembly and lossless addon downloads (`allowDownloads`) |
 
 ---
 
@@ -265,7 +265,13 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.73.0` (Current Release — `A` Bump)
+### `v1.80.0` (Current Release — `Y` Bump)
+- **Quality-Tiered Addons & Runtime Caching (`core-sources`, `core-auth`, `src-tauri`):** Added `StreamQualityTier` (`Lossless` / `High` / `Low`) routing, `AddonRuntimeCache` (`sources_clear_addon_caches`), `search_metadata` option in `StoredAddonConfig`, adaptive `transport` (`dash`/`hls`), `hi_res`, `dolby_atmos`, and `quality_label` fields, plus expanded lossless capability detection (`24-bit`, `wav`, `hi_res`).
+- **DASH Playback & Queue-Ahead Source Prefetching (`player.ts`, `sourceResolver.ts`):** Integrated Shaka Player DASH playback (`isDashStream`) for adaptive addon streams routed through the local proxy, and added upcoming-queue source prefetching (`prefetchUpcomingSources`, up to 3 tracks ahead) for instant lossless playback transitions.
+- **Manifest Offline Downloads (`core-downloads/manifest_download.rs`, `downloadHelper.ts`):** Added DASH (`MPD`) `SegmentTemplate`/`SegmentTimeline` and HLS (`M3U8`) segment parsing, DRM (`ContentProtection`) rejection, segment merging, and lossless addon offline download resolution (`resolveDownloadSource` honoring `allowDownloads`).
+- **Bulk Addon Importer (`SourcesPage.tsx`, `SourceModals.tsx`):** Added `BulkAddonImportModal` to import up to 50 addon URLs per batch with live progress, duplicate skipping, and per-line error reporting (+ expanded Rust & TypeScript unit tests).
+
+### `v1.73.0` (`A` Bump)
 - **Encrypted Cloud YouTube Music Linking (`0002_user_linked_services.sql`, `bitchord-auth`):** Added an isolated `public.user_linked_services` table (strictly accessible via `service_role`) and authenticated `yt-link-status`, `yt-link-save`, `yt-link-get`, and `yt-link-delete` Edge Function endpoints encrypting YouTube signing cookies with AES-GCM (`YT_LINK_ENC_KEY`).
 - **Tauri Vault Export/Import & Safe Rollback (`src-tauri/commands.rs`, `tauriBridge.ts`):** Added `yt_export_session_payload` and `yt_import_session_payload` commands validating `SAPISID` / `__Secure-*PAPISID` cookies and automatically restoring prior local DPAPI/ephemeral vault state if Google rejects a synced session.
 - **Cross-Device Sync & Account UI (`ytLinkSync.ts`, `cloudSync.ts`, `QuickSignInModal.tsx`, `AccountIntegrationsPage.tsx`, `AccountButton.tsx`):** Automatically syncs and restores YouTube Music sessions on BitChord Account sign-in, detects local vs. cloud session conflicts, updates the account menu with direct Connect/Reconnect actions, and adds `ytLinkSync.test.ts` + expanded `QuickSignInModal.test.tsx`.
