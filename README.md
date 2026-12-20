@@ -29,6 +29,25 @@
 
 ---
 
+## 📸 Screenshots
+
+### Home — Dark & Light Mode
+| Dark Mode | Light Mode |
+|---|---|
+| ![BitChord Home (Dark Mode)](docs/screenshots/home-dark.png) | ![BitChord Home (Light Mode)](docs/screenshots/home-light.png) |
+
+### Search — Dark & Light Mode
+| Dark Mode | Light Mode |
+|---|---|
+| ![BitChord Search (Dark Mode)](docs/screenshots/search-dark.png) | ![BitChord Search (Light Mode)](docs/screenshots/search-light.png) |
+
+### Full Screen Player, Synced Lyrics & Guitar Chords
+| Full Screen Player & Synced Lyrics | Guitar Chords (Ultimate Guitar Sync, Fretboard & Smart Capo) |
+|---|---|
+| ![BitChord Full Screen Player & Lyrics](docs/screenshots/fullscreen-lyrics.jpg) | ![BitChord Guitar Chords](docs/screenshots/guitar-chords.png) |
+
+---
+
 ## 🚦 Release & Feature Status (`v1.80.0`)
 
 | Feature | Status | Notes |
