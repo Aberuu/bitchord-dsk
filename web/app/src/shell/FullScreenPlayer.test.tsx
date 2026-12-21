@@ -437,15 +437,18 @@ describe('FullScreenPlayer exit animation and Ctrl+K search', () => {
     expect(host.querySelector('[data-testid="mock-chords-full"]')).toBeNull();
   });
 
-  it('uses rounded-pill tracks on the horizontal volume slider instead of elliptical rounded-full', () => {
+  it('renders a wider Liquid Glass horizontal volume bar distinct from the song scrubber', () => {
     renderFs(false);
     const slider = host.querySelector<HTMLInputElement>('input[type="range"][aria-label="Volume"]')!;
+    const track = host.querySelector<HTMLElement>('[data-volume-glass-track="true"]')!;
+    const fill = host.querySelector<HTMLElement>('[data-volume-glass-fill="true"]')!;
+    const thumb = host.querySelector<HTMLElement>('[data-volume-glass-thumb="true"]')!;
     expect(slider).toBeTruthy();
-    expect(slider.className).toContain('[&::-webkit-slider-runnable-track]:rounded-pill');
-    expect(slider.className).toContain('[&::-moz-range-track]:rounded-pill');
-    expect(slider.className).not.toContain('[&::-webkit-slider-runnable-track]:rounded-full');
-    expect(slider.className).not.toContain('[&::-moz-range-track]:rounded-full');
-    expect(slider.className).toContain('focus-visible:[&::-webkit-slider-thumb]:ring-2');
-    expect(slider.className).toContain('focus-visible:[&::-moz-range-thumb]:ring-2');
+    expect(track.className).toContain('h-[10px]');
+    expect(track.className).toContain('rounded-pill');
+    expect(track.className).toContain('backdrop-filter:saturate(180%)_blur(18px)');
+    expect(fill.style.width).toBe('100%');
+    expect(thumb.style.left).toBe('100%');
+    expect(thumb.parentElement?.className).toContain('peer-focus-visible:[&_[data-volume-glass-thumb]]:ring-2');
   });
 });

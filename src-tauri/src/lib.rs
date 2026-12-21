@@ -1,5 +1,6 @@
 mod auth_windows;
 mod commands;
+mod ota_assets;
 mod tray;
 pub mod updater;
 mod window_state;
@@ -45,6 +46,7 @@ pub struct AppState {
     pub window_state_ready: Arc<AtomicBool>,
     pub window_save_seq: Arc<AtomicU64>,
     pub http: reqwest::Client,
+    pub ota: ota_assets::OtaRuntime,
 }
 
 pub async fn shutdown_and_exit(app: &AppHandle) {
@@ -64,6 +66,11 @@ pub async fn shutdown_and_exit(app: &AppHandle) {
         state.vault.clear_ephemeral_auth();
         state.vault.clear_ephemeral_bitchord_account();
         state.playback.stop();
+    }
+    if let Some(pending) = updater::take_pending_install() {
+        if let Err(err) = updater::apply_downloaded_update_opts(&pending, false) {
+            tracing::warn!("Scheduled exit update failed to start: {err}");
+        }
     }
     app.exit(0);
 }
@@ -108,6 +115,12 @@ pub fn run() {
     let scrobble = Arc::new(ScrobbleService::new(Arc::clone(&vault), http.clone()));
     let library = Arc::new(LibraryStore::open_default(http.clone()).expect("open library database"));
     let stats = Arc::new(ListeningStatsStore::open_default().expect("open listening stats store"));
+    let ota = ota_assets::OtaRuntime::load_on_startup(
+        env!("CARGO_PKG_VERSION"),
+        env!("BITCHORD_NATIVE_HASH"),
+    );
+    let ota_for_state = ota.clone();
+    let ota_for_assets = ota;
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -243,6 +256,7 @@ pub fn run() {
                 window_state_ready: Arc::clone(&window_state_ready),
                 window_save_seq,
                 http: http.clone(),
+                ota: ota_for_state,
             };
             app.manage(state);
 
@@ -373,6 +387,9 @@ pub fn run() {
             commands::updater_set_prefs,
             commands::download_update,
             commands::install_update,
+            commands::schedule_install_on_exit,
+            commands::clear_scheduled_install,
+            commands::ota_mark_healthy,
             commands::exit_app,
             commands::get_watermark_status,
             commands::open_devtools_window,
@@ -398,6 +415,11 @@ pub fn run() {
             commands::smb_list_tracks,
             commands::audio_play_remote_source,
         ])
-        .run(tauri::generate_context!())
+        .run({
+            let mut context = tauri::generate_context!();
+            let inner = context.set_assets(Box::new(ota_assets::EmptyAssets));
+            context.set_assets(Box::new(ota_assets::OverlayAssets::new(inner, ota_for_assets)));
+            context
+        })
         .expect("error while running BitChord Desktop");
 }

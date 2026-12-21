@@ -20,6 +20,8 @@ export interface DesktopBootstrap {
   minimizeToTray: boolean;
   windowStartupMode?: WindowStartupMode;
   version: string;
+  nativeVersion?: string;
+  otaVersion?: string | null;
   platform: 'windows' | 'macos' | 'linux' | 'android' | 'ios';
   isMobile: boolean;
   appMode?: 'desktop' | 'mobile';
@@ -38,6 +40,12 @@ export interface UpdateCheckResult {
   installerFileName: string | null;
   downloadedPath: string | null;
   notes: string | null;
+  updateKind?: 'web' | 'full';
+  webBundleUrl?: string | null;
+  webBundleSha256?: string | null;
+  webBundleSize?: number | null;
+  nativeVersion?: string | null;
+  requiresRestart?: boolean;
 }
 
 export interface UpdaterPrefs {
@@ -50,7 +58,7 @@ export interface UpdaterPrefs {
 export interface UpdateDownloadProgress {
   receivedBytes: number;
   totalBytes: number | null;
-  phase: 'downloading' | 'verifying' | 'applying' | 'ready' | 'error';
+  phase: 'downloading' | 'verifying' | 'extracting' | 'applying' | 'ready' | 'error';
   message: string | null;
 }
 
@@ -853,16 +861,30 @@ export const desktopApi = {
       skippedVersion: patch.skippedVersion ?? null,
     }),
   downloadUpdate: (
-    installerUrl: string,
+    installerUrl: string | null,
     fileName?: string | null,
     expectedSha256?: string | null,
+    ota?: {
+      updateKind?: 'web' | 'full';
+      targetVersion?: string | null;
+      webBundleUrl?: string | null;
+      webBundleSha256?: string | null;
+    },
   ) =>
     invoke<string>('download_update', {
-      installerUrl,
+      installerUrl: installerUrl ?? null,
       fileName: fileName ?? null,
       expectedSha256: expectedSha256 ?? null,
+      updateKind: ota?.updateKind ?? null,
+      targetVersion: ota?.targetVersion ?? null,
+      webBundleUrl: ota?.webBundleUrl ?? null,
+      webBundleSha256: ota?.webBundleSha256 ?? null,
     }),
   installUpdate: (downloadedPath: string) => invoke<void>('install_update', { downloadedPath }),
+  scheduleInstallOnExit: (downloadedPath: string) =>
+    invoke<void>('schedule_install_on_exit', { downloadedPath }),
+  clearScheduledInstall: () => invoke<void>('clear_scheduled_install'),
+  otaMarkHealthy: () => invoke<void>('ota_mark_healthy'),
   exitApp: () => invoke<void>('exit_app'),
   onUpdaterProgress: (listener: (progress: UpdateDownloadProgress) => void) =>
     listen<UpdateDownloadProgress>('updater://progress', (ev) => listener(ev.payload)),

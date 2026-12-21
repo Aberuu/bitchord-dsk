@@ -15,6 +15,8 @@ custom-protocol = ["tauri/custom-protocol"]
 updater = ["dep:tauri-plugin-updater"]
 
 [build-dependencies]
+hex.workspace = true
+sha2.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

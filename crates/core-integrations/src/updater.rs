@@ -107,6 +107,58 @@ pub struct UpdateCheckResult {
     pub installer_file_name: Option<String>,
     pub downloaded_path: Option<String>,
     pub notes: Option<String>,
+    #[serde(default = "default_update_kind")]
+    pub update_kind: String,
+    #[serde(default)]
+    pub web_bundle_url: Option<String>,
+    #[serde(default)]
+    pub web_bundle_sha256: Option<String>,
+    #[serde(default)]
+    pub web_bundle_size: Option<u64>,
+    #[serde(default)]
+    pub native_version: Option<String>,
+    #[serde(default = "default_requires_restart")]
+    pub requires_restart: bool,
+}
+
+fn default_update_kind() -> String {
+    "full".to_string()
+}
+
+fn default_requires_restart() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateManifest {
+    pub version: String,
+    #[serde(default)]
+    pub native_version: Option<String>,
+    pub native_hash: String,
+    #[serde(default)]
+    pub web_bundle_file_name: Option<String>,
+    #[serde(default)]
+    pub web_bundle_sha256: Option<String>,
+    #[serde(default)]
+    pub web_bundle_size: Option<u64>,
+    #[serde(default)]
+    pub installer_file_name: Option<String>,
+    #[serde(default)]
+    pub installer_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingInstall {
+    path: String,
+}
+
+impl UpdateCheckResult {
+    fn fallback_fields_full(&mut self) {
+        self.update_kind = "full".to_string();
+        self.requires_restart = true;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -411,6 +463,16 @@ pub fn find_checksum_asset<'a>(
     })
 }
 
+pub fn find_manifest_asset(assets: &[ReleaseAssetItem]) -> Option<&ReleaseAssetItem> {
+    assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case("update-manifest.json"))
+}
+
+pub fn parse_update_manifest(raw: &str) -> Result<UpdateManifest> {
+    serde_json::from_str::<UpdateManifest>(raw).context("Failed to parse update-manifest.json")
+}
+
 pub fn parse_sha256_from_checksum_text(text: &str, installer_name: &str) -> Option<String> {
     let target_lower = installer_name.to_ascii_lowercase();
     let mut first_valid: Option<String> = None;
@@ -457,6 +519,16 @@ pub fn evaluate_releases(
     releases: &[ReleaseItem],
     downloaded_dir: Option<&Path>,
 ) -> UpdateCheckResult {
+    evaluate_releases_with_manifest(current_version, releases, downloaded_dir, None, None)
+}
+
+pub fn evaluate_releases_with_manifest(
+    current_version: &str,
+    releases: &[ReleaseItem],
+    downloaded_dir: Option<&Path>,
+    manifest: Option<&UpdateManifest>,
+    embedded_native_hash: Option<&str>,
+) -> UpdateCheckResult {
     let Some(current_ver) = parse_semver(current_version) else {
         return UpdateCheckResult {
             status: "error".into(),
@@ -471,6 +543,12 @@ pub fn evaluate_releases(
             installer_file_name: None,
             downloaded_path: None,
             notes: Some(format!("Invalid current version string: {current_version}")),
+            update_kind: "full".into(),
+            web_bundle_url: None,
+            web_bundle_sha256: None,
+            web_bundle_size: None,
+            native_version: None,
+            requires_restart: true,
         };
     };
 
@@ -497,6 +575,12 @@ pub fn evaluate_releases(
             installer_file_name: None,
             downloaded_path: None,
             notes: Some("No published releases found on the configured feed.".into()),
+            update_kind: "full".into(),
+            web_bundle_url: None,
+            web_bundle_sha256: None,
+            web_bundle_size: None,
+            native_version: None,
+            requires_restart: true,
         };
     };
 
@@ -517,6 +601,12 @@ pub fn evaluate_releases(
             installer_file_name: None,
             downloaded_path: None,
             notes: Some("BitChord Desktop is up to date.".into()),
+            update_kind: "full".into(),
+            web_bundle_url: None,
+            web_bundle_sha256: None,
+            web_bundle_size: None,
+            native_version: None,
+            requires_restart: true,
         };
     }
 
@@ -543,12 +633,54 @@ pub fn evaluate_releases(
     };
 
     let mandatory = major_patch_lag > MAX_MAJOR_PATCH_LAG;
+    let latest_clean = latest_rel.tag_name.trim_start_matches(['v', 'V']).to_string();
     let installer = select_windows_installer(&latest_rel.assets);
     let installer_file_name = installer.map(|a| sanitize_installer_name(&a.name));
     let installer_url = installer.map(|a| a.download_url.clone());
     let installer_sha256 = installer.and_then(|a| a.sha256.clone());
 
+    let mut update_kind = "full".to_string();
+    let mut requires_restart = true;
+    let mut web_bundle_url = None;
+    let mut web_bundle_sha256 = None;
+    let mut web_bundle_size = None;
+    let mut native_version = manifest.and_then(|m| m.native_version.clone());
+
+    // Major bumps always use the full installer; web-only patches require matching native hash.
+    if latest_ver.major == current_ver.major {
+        if let (Some(m), Some(local_hash)) = (manifest, embedded_native_hash) {
+            let manifest_ver = m.version.trim_start_matches(['v', 'V']);
+            let same_hash = !local_hash.is_empty()
+                && m.native_hash.eq_ignore_ascii_case(local_hash);
+            if manifest_ver == latest_clean && same_hash {
+                if let Some(bundle_name) = m.web_bundle_file_name.as_deref() {
+                    if let Some(asset) = latest_rel
+                        .assets
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case(bundle_name))
+                    {
+                        update_kind = "web".to_string();
+                        requires_restart = false;
+                        web_bundle_url = Some(asset.download_url.clone());
+                        web_bundle_sha256 = normalize_sha256(
+                            m.web_bundle_sha256.as_deref().or(asset.sha256.as_deref()),
+                        );
+                        web_bundle_size = m.web_bundle_size;
+                        native_version = m.native_version.clone();
+                    }
+                }
+            }
+        }
+    }
+
     let downloaded_path = downloaded_dir.and_then(|dir| {
+        if update_kind == "web" {
+            let candidate_dir = dir.join("web-ota").join(&latest_clean);
+            if candidate_dir.join("index.html").is_file() {
+                return Some(candidate_dir.to_string_lossy().to_string());
+            }
+            return None;
+        }
         let name = installer_file_name.as_deref()?;
         let candidate = dir.join(name);
         if !candidate.is_file() {
@@ -574,7 +706,7 @@ pub fn evaluate_releases(
     UpdateCheckResult {
         status: status.into(),
         current_version: current_version.to_string(),
-        latest_version: Some(latest_rel.tag_name.trim_start_matches(['v', 'V']).to_string()),
+        latest_version: Some(latest_clean),
         major_patch_lag,
         max_major_patch_lag: MAX_MAJOR_PATCH_LAG,
         mandatory,
@@ -587,6 +719,12 @@ pub fn evaluate_releases(
         installer_file_name,
         downloaded_path,
         notes: latest_rel.body.clone(),
+        update_kind,
+        web_bundle_url,
+        web_bundle_sha256,
+        web_bundle_size,
+        native_version,
+        requires_restart,
     }
 }
 
@@ -594,6 +732,15 @@ pub async fn fetch_releases_and_evaluate(
     http: &reqwest::Client,
     current_version: &str,
     feed_url: Option<&str>,
+) -> UpdateCheckResult {
+    fetch_releases_and_evaluate_with_ota(http, current_version, feed_url, None).await
+}
+
+pub async fn fetch_releases_and_evaluate_with_ota(
+    http: &reqwest::Client,
+    current_version: &str,
+    feed_url: Option<&str>,
+    embedded_native_hash: Option<&str>,
 ) -> UpdateCheckResult {
     let target_url = feed_url
         .map(str::trim)
@@ -622,6 +769,12 @@ pub async fn fetch_releases_and_evaluate(
                 installer_file_name: None,
                 downloaded_path: None,
                 notes: Some(format!("Unable to reach update server: {err}")),
+                update_kind: "full".into(),
+                web_bundle_url: None,
+                web_bundle_sha256: None,
+                web_bundle_size: None,
+                native_version: None,
+                requires_restart: true,
             };
         }
     };
@@ -646,6 +799,12 @@ pub async fn fetch_releases_and_evaluate(
             installer_file_name: None,
             downloaded_path: None,
             notes: Some(detail),
+            update_kind: "full".into(),
+            web_bundle_url: None,
+            web_bundle_sha256: None,
+            web_bundle_size: None,
+            native_version: None,
+            requires_restart: true,
         };
     }
 
@@ -665,6 +824,12 @@ pub async fn fetch_releases_and_evaluate(
                 installer_file_name: None,
                 downloaded_path: None,
                 notes: Some(format!("Failed reading update feed body: {err}")),
+                update_kind: "full".into(),
+                web_bundle_url: None,
+                web_bundle_sha256: None,
+                web_bundle_size: None,
+                native_version: None,
+                requires_restart: true,
             };
         }
     };
@@ -685,23 +850,56 @@ pub async fn fetch_releases_and_evaluate(
                 installer_file_name: None,
                 downloaded_path: None,
                 notes: Some(err.to_string()),
+                update_kind: "full".into(),
+                web_bundle_url: None,
+                web_bundle_sha256: None,
+                web_bundle_size: None,
+                native_version: None,
+                requires_restart: true,
             };
         }
     };
 
     // Hydrate SHA-256 from sibling .sha256 or SHA256SUMS asset when not provided inline.
     let initial = evaluate_releases(current_version, &releases, None);
-    if initial.installer_sha256.is_none() {
-        if let (Some(latest_tag), Some(file_name)) =
-            (initial.latest_version.as_deref(), initial.installer_file_name.as_deref())
+    let mut manifest: Option<UpdateManifest> = None;
+    if let Some(latest_tag) = initial.latest_version.as_deref() {
+        if let Some(rel) = releases
+            .iter_mut()
+            .find(|r| r.tag_name.trim_start_matches(['v', 'V']) == latest_tag)
         {
-            if let Some(rel) = releases
-                .iter_mut()
-                .find(|r| r.tag_name.trim_start_matches(['v', 'V']) == latest_tag)
-            {
-                let checksum_url = find_checksum_asset(&rel.assets, file_name)
-                    .map(|a| a.download_url.clone());
-                if let Some(url) = checksum_url {
+            if initial.installer_sha256.is_none() {
+                if let Some(file_name) = initial.installer_file_name.as_deref() {
+                    let checksum_url = find_checksum_asset(&rel.assets, file_name)
+                        .map(|a| a.download_url.clone());
+                    if let Some(url) = checksum_url {
+                        if let Ok(r) = http
+                            .get(&url)
+                            .timeout(std::time::Duration::from_secs(8))
+                            .send()
+                            .await
+                        {
+                            if r.status().is_success() {
+                                if let Ok(txt) = r.text().await {
+                                    if let Some(hash) =
+                                        parse_sha256_from_checksum_text(&txt, file_name)
+                                    {
+                                        for asset in &mut rel.assets {
+                                            if sanitize_installer_name(&asset.name) == file_name {
+                                                asset.sha256 = Some(hash.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if embedded_native_hash.is_some() {
+                if let Some(url) = find_manifest_asset(&rel.assets).map(|a| a.download_url.clone())
+                {
                     if let Ok(r) = http
                         .get(&url)
                         .timeout(std::time::Duration::from_secs(8))
@@ -709,15 +907,8 @@ pub async fn fetch_releases_and_evaluate(
                         .await
                     {
                         if r.status().is_success() {
-                            if let Ok(txt) = r.text().await {
-                                if let Some(hash) = parse_sha256_from_checksum_text(&txt, file_name)
-                                {
-                                    for asset in &mut rel.assets {
-                                        if sanitize_installer_name(&asset.name) == file_name {
-                                            asset.sha256 = Some(hash.clone());
-                                        }
-                                    }
-                                }
+                            if let Ok(raw) = r.text().await {
+                                manifest = parse_update_manifest(&raw).ok();
                             }
                         }
                     }
@@ -727,7 +918,17 @@ pub async fn fetch_releases_and_evaluate(
     }
 
     let dir = updates_dir();
-    evaluate_releases(current_version, &releases, Some(&dir))
+    let mut evaluated = evaluate_releases_with_manifest(
+        current_version,
+        &releases,
+        Some(&dir),
+        manifest.as_ref(),
+        embedded_native_hash,
+    );
+    if evaluated.update_kind != "web" && evaluated.update_kind != "full" {
+        evaluated.fallback_fields_full();
+    }
+    evaluated
 }
 
 pub async fn download_installer<F>(
@@ -854,6 +1055,214 @@ where
     Ok(final_path)
 }
 
+pub fn extract_web_bundle_zip(zip_path: &Path, target_dir: &Path) -> Result<()> {
+    use std::path::Component;
+
+    let file = fs::File::open(zip_path)
+        .with_context(|| format!("Failed to open web bundle {}", zip_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file).context("Invalid web OTA zip archive")?;
+
+    let staging = target_dir.with_extension("staging");
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    fs::create_dir_all(&staging).context("Failed to create OTA staging directory")?;
+
+    let extract_res = (|| -> Result<()> {
+        for idx in 0..archive.len() {
+            let mut entry = archive.by_index(idx).context("Failed reading zip entry")?;
+            let raw_name = entry.name()?.replace('\\', "/");
+            if raw_name.is_empty() || raw_name.starts_with('/') || raw_name.contains(':') {
+                anyhow::bail!("Unsafe web bundle entry path: {raw_name}");
+            }
+            let rel_path = Path::new(&raw_name);
+            let mut clean_rel = PathBuf::new();
+            for comp in rel_path.components() {
+                match comp {
+                    Component::Normal(p) => clean_rel.push(p),
+                    Component::CurDir => {}
+                    _ => anyhow::bail!("Unsafe web bundle path traversal: {raw_name}"),
+                }
+            }
+            if clean_rel.as_os_str().is_empty() {
+                continue;
+            }
+            let out_path = staging.join(&clean_rel);
+            if entry.is_dir() {
+                fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut out_file = fs::File::create(&out_path)?;
+                std::io::copy(&mut entry, &mut out_file)?;
+            }
+        }
+        if !staging.join("index.html").is_file() {
+            anyhow::bail!("Web OTA bundle is missing index.html");
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = extract_res {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+
+    if target_dir.exists() {
+        let _ = fs::remove_dir_all(target_dir);
+    }
+    fs::rename(&staging, target_dir).context("Failed finalizing extracted web OTA bundle")?;
+    Ok(())
+}
+
+pub async fn download_and_extract_web_bundle<F>(
+    http: &reqwest::Client,
+    bundle_url: &str,
+    version: &str,
+    expected_sha256: Option<&str>,
+    mut on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(UpdateDownloadProgress),
+{
+    let parsed_url = url::Url::parse(bundle_url).context("Invalid web bundle URL")?;
+    if !matches!(parsed_url.scheme(), "https" | "http") {
+        return Err(anyhow!("Web bundle URL must use http or https"));
+    }
+
+    let clean_ver = version.trim_start_matches(['v', 'V']);
+    if parse_semver(clean_ver).is_none() {
+        return Err(anyhow!("Invalid OTA target version: {version}"));
+    }
+
+    let ota_root = updates_dir().join("web-ota");
+    fs::create_dir_all(&ota_root).context("Failed to create web-ota directory")?;
+    let target_dir = ota_root.join(clean_ver);
+    let zip_part = ota_root.join(format!("{clean_ver}.zip.part"));
+
+    let mut resp = http
+        .get(bundle_url)
+        .timeout(std::time::Duration::from_secs(300))
+        .send()
+        .await
+        .context("Failed to start web update download")?;
+    if !resp.status().is_success() {
+        return Err(anyhow!(
+            "Web update download failed with HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+
+    let total_bytes = resp.content_length();
+    let mut file = fs::File::create(&zip_part).context("Failed creating temporary web bundle")?;
+    let mut hasher = Sha256::new();
+    let mut received: u64 = 0;
+
+    on_progress(UpdateDownloadProgress {
+        received_bytes: 0,
+        total_bytes,
+        phase: "downloading".into(),
+        message: None,
+    });
+
+    while let Some(chunk) = resp.chunk().await.context("Web update download interrupted")? {
+        file.write_all(&chunk).context("Failed writing web update chunk")?;
+        hasher.update(&chunk);
+        received = received.saturating_add(chunk.len() as u64);
+        on_progress(UpdateDownloadProgress {
+            received_bytes: received,
+            total_bytes,
+            phase: "downloading".into(),
+            message: None,
+        });
+    }
+    file.flush().context("Failed flushing web update archive")?;
+    drop(file);
+
+    on_progress(UpdateDownloadProgress {
+        received_bytes: received,
+        total_bytes,
+        phase: "verifying".into(),
+        message: Some("Verifying web update integrity...".into()),
+    });
+
+    let actual_sha = hex::encode(hasher.finalize());
+    if let Some(expected) = normalize_sha256(expected_sha256) {
+        if actual_sha != expected {
+            let _ = fs::remove_file(&zip_part);
+            return Err(anyhow!(
+                "Web update SHA-256 verification failed (expected {expected}, got {actual_sha})"
+            ));
+        }
+    }
+
+    on_progress(UpdateDownloadProgress {
+        received_bytes: received,
+        total_bytes: Some(received),
+        phase: "extracting".into(),
+        message: Some("Applying web update inside app...".into()),
+    });
+
+    let extract_res = extract_web_bundle_zip(&zip_part, &target_dir);
+    let _ = fs::remove_file(&zip_part);
+    extract_res?;
+
+    on_progress(UpdateDownloadProgress {
+        received_bytes: received,
+        total_bytes: Some(received),
+        phase: "ready".into(),
+        message: Some("Quick update ready. Reload UI to finish.".into()),
+    });
+
+    Ok(target_dir)
+}
+
+fn pending_install_path() -> PathBuf {
+    updates_dir().join("pending-install.json")
+}
+
+pub fn save_pending_install(installer_path: &Path) -> Result<()> {
+    let dir = updates_dir();
+    let canonical_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    let canonical_file = fs::canonicalize(installer_path)
+        .with_context(|| format!("Downloaded update not found at {}", installer_path.display()))?;
+    if !canonical_file.starts_with(&canonical_dir) {
+        return Err(anyhow!(
+            "Refusing to schedule update outside BitChord updates folder"
+        ));
+    }
+    fs::create_dir_all(&dir)?;
+    let payload = PendingInstall {
+        path: strip_windows_verbatim_prefix(&canonical_file)
+            .to_string_lossy()
+            .to_string(),
+    };
+    fs::write(pending_install_path(), serde_json::to_vec_pretty(&payload)?)?;
+    Ok(())
+}
+
+pub fn clear_pending_install() -> Result<()> {
+    let p = pending_install_path();
+    if p.exists() {
+        fs::remove_file(p)?;
+    }
+    Ok(())
+}
+
+pub fn take_pending_install() -> Option<PathBuf> {
+    let p = pending_install_path();
+    let raw = fs::read_to_string(&p).ok()?;
+    let _ = fs::remove_file(&p);
+    let parsed = serde_json::from_str::<PendingInstall>(&raw).ok()?;
+    let candidate = PathBuf::from(parsed.path);
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateApplyMode {
     PortableExe,
@@ -904,7 +1313,8 @@ pub fn build_apply_script_ps1() -> &'static str {
   [Parameter(Mandatory=$true)][int]$TargetPid,
   [Parameter(Mandatory=$true)][string]$SourcePath,
   [Parameter(Mandatory=$true)][string]$TargetExe,
-  [Parameter(Mandatory=$true)][string]$Mode
+  [Parameter(Mandatory=$true)][string]$Mode,
+  [switch]$NoRelaunch
 )
 $ErrorActionPreference = 'Stop'
 
@@ -1068,7 +1478,9 @@ try {
   Write-Log "FATAL update error: $($_.Exception.Message)"
 }
 
-if (Wait-FileReadable -path $launchExe -maxAttempts 40) {
+if ($NoRelaunch) {
+  Write-Log "Skipping relaunch because install ran on app exit"
+} elseif (Wait-FileReadable -path $launchExe -maxAttempts 40) {
   $launchDir = [System.IO.Path]::GetDirectoryName($launchExe)
   Start-Process -FilePath $launchExe -WorkingDirectory $launchDir
   Write-Log "Relaunched $launchExe"
@@ -1079,6 +1491,10 @@ if (Wait-FileReadable -path $launchExe -maxAttempts 40) {
 }
 
 pub fn apply_downloaded_update(path: &Path) -> Result<()> {
+    apply_downloaded_update_opts(path, true)
+}
+
+pub fn apply_downloaded_update_opts(path: &Path, relaunch: bool) -> Result<()> {
     let dir = updates_dir();
     let canonical_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
     let canonical_file = fs::canonicalize(path)
@@ -1110,26 +1526,29 @@ pub fn apply_downloaded_update(path: &Path) -> Result<()> {
         fs::write(&script_path, build_apply_script_ps1())
             .context("Failed to write in-app self-update helper")?;
 
-        std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-            ])
-            .arg(&script_path)
-            .arg("-TargetPid")
-            .arg(std::process::id().to_string())
-            .arg("-SourcePath")
-            .arg(&clean_source)
-            .arg("-TargetExe")
-            .arg(&target_exe)
-            .arg("-Mode")
-            .arg(mode.as_arg())
-            .creation_flags(CREATE_NO_WINDOW)
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .arg("-TargetPid")
+        .arg(std::process::id().to_string())
+        .arg("-SourcePath")
+        .arg(&clean_source)
+        .arg("-TargetExe")
+        .arg(&target_exe)
+        .arg("-Mode")
+        .arg(mode.as_arg());
+        if !relaunch {
+            cmd.arg("-NoRelaunch");
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .context("Failed to launch silent self-update worker")?;
         Ok(())
@@ -1137,7 +1556,7 @@ pub fn apply_downloaded_update(path: &Path) -> Result<()> {
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = mode;
+        let _ = (mode, relaunch);
         Err(anyhow!(
             "Silent self-update is only supported on Windows"
         ))
@@ -1324,5 +1743,118 @@ mod tests {
             strip_windows_verbatim_prefix(Path::new(r"D:\Program File\BitChord\bitchord-desktop.exe")),
             PathBuf::from(r"D:\Program File\BitChord\bitchord-desktop.exe")
         );
+    }
+
+    #[test]
+    fn routes_web_ota_only_for_non_major_matching_native_hash() {
+        let mut rel = mk_release("v1.80.3", Some("BitChord_1.80.3_x64-setup.exe"), None);
+        rel.assets.push(ReleaseAssetItem {
+            name: "bitchord-web-1.80.3.zip".into(),
+            download_url: "https://example.invalid/bitchord-web-1.80.3.zip".into(),
+            sha256: None,
+        });
+        let manifest = UpdateManifest {
+            version: "1.80.3".into(),
+            native_version: Some("1.80.2".into()),
+            native_hash: "abc123".into(),
+            web_bundle_file_name: Some("bitchord-web-1.80.3.zip".into()),
+            web_bundle_sha256: Some(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            ),
+            web_bundle_size: Some(1_500_000),
+            installer_file_name: Some("BitChord_1.80.3_x64-setup.exe".into()),
+            installer_sha256: None,
+        };
+
+        let web = evaluate_releases_with_manifest(
+            "1.80.2",
+            &[rel.clone()],
+            None,
+            Some(&manifest),
+            Some("abc123"),
+        );
+        assert_eq!(web.update_kind, "web");
+        assert!(!web.requires_restart);
+        assert_eq!(
+            web.web_bundle_url.as_deref(),
+            Some("https://example.invalid/bitchord-web-1.80.3.zip")
+        );
+        assert_eq!(web.web_bundle_size, Some(1_500_000));
+
+        let mismatch = evaluate_releases_with_manifest(
+            "1.80.2",
+            &[rel.clone()],
+            None,
+            Some(&manifest),
+            Some("different-hash"),
+        );
+        assert_eq!(mismatch.update_kind, "full");
+        assert!(mismatch.requires_restart);
+
+        let no_manifest =
+            evaluate_releases_with_manifest("1.80.2", &[rel], None, None, Some("abc123"));
+        assert_eq!(no_manifest.update_kind, "full");
+
+        let mut major_rel = mk_release("v2.0.0", Some("BitChord_2.0.0_x64-setup.exe"), None);
+        major_rel.assets.push(ReleaseAssetItem {
+            name: "bitchord-web-2.0.0.zip".into(),
+            download_url: "https://example.invalid/bitchord-web-2.0.0.zip".into(),
+            sha256: None,
+        });
+        let major_manifest = UpdateManifest {
+            version: "2.0.0".into(),
+            native_version: Some("1.80.2".into()),
+            native_hash: "abc123".into(),
+            web_bundle_file_name: Some("bitchord-web-2.0.0.zip".into()),
+            web_bundle_sha256: None,
+            web_bundle_size: None,
+            installer_file_name: None,
+            installer_sha256: None,
+        };
+        let major = evaluate_releases_with_manifest(
+            "1.80.2",
+            &[major_rel],
+            None,
+            Some(&major_manifest),
+            Some("abc123"),
+        );
+        assert_eq!(major.update_kind, "full");
+        assert!(major.requires_restart);
+    }
+
+    #[test]
+    fn extracts_valid_web_bundle_and_rejects_zip_slip() {
+        let tmp = std::env::temp_dir().join(format!("bitchord-ota-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let good_zip = tmp.join("good.zip");
+        {
+            let f = fs::File::create(&good_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("index.html", opts).unwrap();
+            writer.write_all(b"<html>ok</html>").unwrap();
+            writer.start_file("assets/app.js", opts).unwrap();
+            writer.write_all(b"console.log('ok')").unwrap();
+            writer.finish().unwrap();
+        }
+        let target = tmp.join("extracted");
+        extract_web_bundle_zip(&good_zip, &target).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("index.html")).unwrap(),
+            "<html>ok</html>"
+        );
+        assert!(target.join("assets/app.js").is_file());
+
+        let evil_zip = tmp.join("evil.zip");
+        {
+            let f = fs::File::create(&evil_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("../escape.txt", opts).unwrap();
+            writer.write_all(b"bad").unwrap();
+            writer.finish().unwrap();
+        }
+        assert!(extract_web_bundle_zip(&evil_zip, &tmp.join("evil-out")).is_err());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

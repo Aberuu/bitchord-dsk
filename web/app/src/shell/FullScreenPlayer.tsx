@@ -116,16 +116,6 @@ function Transport() {
   );
 }
 
-const horizontalVolumeSlider = [
-  'mx-0 block h-4 flex-1 appearance-none bg-transparent focus-visible:outline-none',
-  '[&::-webkit-slider-runnable-track]:h-1.5 [&::-webkit-slider-runnable-track]:rounded-pill [&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
-  '[&::-moz-range-track]:h-1.5 [&::-moz-range-track]:rounded-pill [&::-moz-range-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
-  '[&::-webkit-slider-thumb]:-mt-[4px] [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)] [&::-webkit-slider-thumb]:transition-transform [&::-webkit-slider-thumb]:duration-150',
-  'enabled:hover:[&::-webkit-slider-thumb]:scale-110 enabled:active:[&::-webkit-slider-thumb]:scale-95 focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-white/85 focus-visible:[&::-webkit-slider-thumb]:ring-offset-2 focus-visible:[&::-webkit-slider-thumb]:ring-offset-black/45',
-  '[&::-moz-range-thumb]:size-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)] [&::-moz-range-thumb]:transition-transform [&::-moz-range-thumb]:duration-150',
-  'enabled:hover:[&::-moz-range-thumb]:scale-110 enabled:active:[&::-moz-range-thumb]:scale-95 focus-visible:[&::-moz-range-thumb]:ring-2 focus-visible:[&::-moz-range-thumb]:ring-white/85 focus-visible:[&::-moz-range-thumb]:ring-offset-2 focus-visible:[&::-moz-range-thumb]:ring-offset-black/45',
-].join(' ');
-
 function HorizontalVolumeBar({ onStep }: { onStep?: () => void }) {
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
@@ -139,7 +129,7 @@ function HorizontalVolumeBar({ onStep }: { onStep?: () => void }) {
   return (
     <div
       ref={wheelRef}
-      className={`mt-3 flex items-center gap-2.5 ${lockVolume ? 'opacity-40' : ''}`}
+      className={`mt-3.5 flex items-center gap-2 ${lockVolume ? 'opacity-40' : ''}`}
       aria-disabled={lockVolume || undefined}
       title={lockVolume ? 'Volume is bypassed in Bit-Perfect (WASAPI Exclusive) mode' : undefined}
     >
@@ -150,25 +140,59 @@ function HorizontalVolumeBar({ onStep }: { onStep?: () => void }) {
           if (!lockVolume) toggleMute();
         }}
         aria-label={lockVolume ? 'Volume bypassed in Bit-Perfect mode' : muted ? 'Unmute' : 'Mute'}
-        className="grid size-6 flex-none place-items-center text-white/60 transition-colors hover:text-white disabled:cursor-not-allowed disabled:hover:text-white/60"
+        className="grid size-6 flex-none place-items-center text-white/65 transition-colors hover:text-white disabled:cursor-not-allowed disabled:hover:text-white/65"
       >
         <Volume1 size={16} aria-hidden="true" />
       </button>
-      <input
-        type="range"
-        min={0}
-        max={1}
-        step={0.01}
-        value={displayLevel}
-        disabled={lockVolume}
-        aria-label={lockVolume ? 'Volume bypassed in Bit-Perfect mode' : 'Volume'}
-        aria-valuetext={`${percent}%`}
-        style={{ '--fill': `${percent}%` } as React.CSSProperties}
-        onChange={(e) => {
-          if (!lockVolume) setVolume(Number(e.currentTarget.value));
-        }}
-        className={`${horizontalVolumeSlider} ${lockVolume ? 'cursor-not-allowed' : 'cursor-pointer'}`}
-      />
+
+      {/* Layered Liquid Glass capsule distinct from the flat 6px song scrubber above. */}
+      <div className="group/vol relative flex h-6 flex-1 items-center">
+        <div
+          data-volume-glass-track="true"
+          aria-hidden="true"
+          className="relative h-[10px] w-full overflow-hidden rounded-pill border border-white/22 bg-white/12 [backdrop-filter:saturate(180%)_blur(18px)] shadow-[inset_0_1px_1px_rgb(255_255_255/0.26),inset_0_-1px_2px_rgb(0_0_0/0.24),0_1px_2px_rgb(0_0_0/0.16)]"
+        >
+          <div
+            data-volume-glass-fill="true"
+            className="h-full rounded-pill bg-[linear-gradient(180deg,rgb(255_255_255/0.95)_0%,rgb(255_255_255/0.78)_62%,rgb(235_242_250/0.72)_100%)] shadow-[inset_0_1px_0_rgb(255_255_255/0.95)] transition-[width] duration-75 ease-out"
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={displayLevel}
+          disabled={lockVolume}
+          aria-label={lockVolume ? 'Volume bypassed in Bit-Perfect mode' : 'Volume'}
+          aria-valuetext={`${percent}%`}
+          style={{ '--fill': `${percent}%` } as React.CSSProperties}
+          onChange={(e) => {
+            if (!lockVolume) setVolume(Number(e.currentTarget.value));
+          }}
+          className={`peer absolute inset-0 z-1 m-0 h-full w-full appearance-none bg-transparent opacity-0 ${
+            lockVolume ? 'cursor-not-allowed' : 'cursor-pointer'
+          }`}
+        />
+
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-[9px] inset-y-0 flex items-center peer-focus-visible:[&_[data-volume-glass-thumb]]:ring-2 peer-focus-visible:[&_[data-volume-glass-thumb]]:ring-white/85 peer-focus-visible:[&_[data-volume-glass-thumb]]:ring-offset-2 peer-focus-visible:[&_[data-volume-glass-thumb]]:ring-offset-black/45 ${
+            lockVolume ? '' : 'peer-active:[&_[data-volume-glass-thumb]]:scale-95'
+          }`}
+        >
+          <div
+            data-volume-glass-thumb="true"
+            style={{ left: `${percent}%` }}
+            className={`absolute size-[18px] -translate-x-1/2 rounded-full border border-white/65 bg-[linear-gradient(180deg,rgb(255_255_255/0.96)_0%,rgb(255_255_255/0.72)_100%)] [backdrop-filter:saturate(160%)_blur(12px)] shadow-[inset_0_1px_1px_rgb(255_255_255/0.95),inset_0_-1px_1px_rgb(0_0_0/0.12),0_2px_8px_rgb(0_0_0/0.36)] transition-transform duration-150 ease-out ${
+              lockVolume ? '' : 'group-hover/vol:scale-105'
+            }`}
+          />
+        </div>
+      </div>
+
       <button
         type="button"
         disabled={lockVolume}
@@ -176,7 +200,7 @@ function HorizontalVolumeBar({ onStep }: { onStep?: () => void }) {
           if (!lockVolume) setVolume(1);
         }}
         aria-label="Max volume"
-        className="grid size-6 flex-none place-items-center text-white/60 transition-colors hover:text-white disabled:cursor-not-allowed disabled:hover:text-white/60"
+        className="grid size-6 flex-none place-items-center text-white/65 transition-colors hover:text-white disabled:cursor-not-allowed disabled:hover:text-white/65"
       >
         <Volume2 size={16} aria-hidden="true" />
       </button>

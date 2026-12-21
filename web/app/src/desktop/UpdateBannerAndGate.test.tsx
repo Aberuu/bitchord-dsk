@@ -85,7 +85,8 @@ describe('UpdateBannerAndGate (Software Update frosted dialog)', () => {
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(useUi.getState().hasPendingUpdate).toBe(true);
 
-    // Reopening (e.g. via TitleBar Update chip) and clicking Download Now downloads and auto-applies in app.
+    // Reopening (e.g. via TitleBar Update chip) and clicking Download Now downloads WITHOUT auto-closing the app.
+    const scheduleSpy = vi.spyOn(desktopApi, 'scheduleInstallOnExit').mockResolvedValue();
     act(() => {
       useUi.getState().setUpdateModalOpen(true);
     });
@@ -96,10 +97,20 @@ describe('UpdateBannerAndGate (Software Update frosted dialog)', () => {
       downloadNowBtn.click();
     });
     expect(dlSpy).toHaveBeenCalledTimes(1);
-    expect(installSpy).toHaveBeenCalledWith(
+    expect(installSpy).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('downloaded and ready to install');
+    expect(host.textContent).toContain('Restart & Install Now');
+
+    const exitInstallBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Install on Exit'),
+    )!;
+    await act(async () => {
+      exitInstallBtn.click();
+    });
+    expect(scheduleSpy).toHaveBeenCalledWith(
       'C:\\Users\\test\\AppData\\Local\\BitChord\\updates\\BitChord-win-x64.exe',
     );
-    expect(host.textContent).toContain('Applying BitChord 0.10.0 and restarting');
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('locks mandatory gate when more than 3 major patches behind, hides Remind Me Later, blocks Escape, and supports Try Again on error', async () => {
@@ -147,7 +158,7 @@ describe('UpdateBannerAndGate (Software Update frosted dialog)', () => {
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Network interrupted');
 
-    // Clicking Try Again downloads and silently triggers installUpdate.
+    // Clicking Try Again downloads and stays open until user confirms Restart & Install Now.
     const retryBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Try Again'),
     )!;
@@ -155,7 +166,55 @@ describe('UpdateBannerAndGate (Software Update frosted dialog)', () => {
       retryBtn.click();
     });
     expect(dlSpy).toHaveBeenCalledTimes(2);
+    expect(installSpy).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain('Install on Exit');
+
+    const restartBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Restart & Install Now'),
+    )!;
+    await act(async () => {
+      restartBtn.click();
+    });
     expect(installSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles Web OTA quick updates inside the app without reinstall or app exit', async () => {
+    const dlSpy = vi
+      .spyOn(desktopApi, 'downloadUpdate')
+      .mockResolvedValue('C:\\Users\\test\\AppData\\Local\\BitChord\\updates\\web-ota\\1.80.3');
+    const installSpy = vi.spyOn(desktopApi, 'installUpdate').mockResolvedValue();
+
+    act(() => {
+      root.render(
+        <UpdateBannerAndGate
+          forceDesktop
+          initialResult={makeUpdate({
+            currentVersion: '1.80.2',
+            latestVersion: '1.80.3',
+            majorPatchLag: 0,
+            updateKind: 'web',
+            webBundleUrl: 'https://example.invalid/bitchord-web-1.80.3.zip',
+            webBundleSize: 2 * 1024 * 1024,
+            requiresRestart: false,
+          })}
+        />,
+      );
+    });
+
+    expect(host.textContent).toContain('quick update is available (2.0 MB)');
+    const quickBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Download Quick Update'),
+    )!;
+    await act(async () => {
+      quickBtn.click();
+    });
+
+    expect(dlSpy).toHaveBeenCalledTimes(1);
+    expect(installSpy).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('no reinstall needed');
+    expect(host.textContent).toContain('Reload UI Now');
+    expect(host.textContent).toContain('Later');
+    expect(host.textContent).not.toContain('Restart & Install Now');
   });
 
   it('displays version progression pill (current -> latest) with readable What\'s new card', () => {

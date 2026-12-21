@@ -82,6 +82,8 @@ pub struct DesktopBootstrap {
     pub minimize_to_tray: bool,
     pub window_startup_mode: WindowStartupMode,
     pub version: String,
+    pub native_version: String,
+    pub ota_version: Option<String>,
     pub platform: String,
     pub is_mobile: bool,
 }
@@ -109,7 +111,9 @@ pub fn get_desktop_bootstrap(state: State<'_, AppState>) -> DesktopBootstrap {
         vibrancy_mode: state.vibrancy_mode.lock().clone(),
         minimize_to_tray: prefs.minimize_to_tray,
         window_startup_mode: prefs.window_startup_mode,
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: state.ota.effective_version(env!("CARGO_PKG_VERSION")),
+        native_version: env!("CARGO_PKG_VERSION").to_string(),
+        ota_version: state.ota.ota_version(),
         platform: current_platform_name().to_string(),
         is_mobile: cfg!(any(target_os = "android", target_os = "ios")),
     }
@@ -1047,7 +1051,7 @@ pub async fn check_for_updates(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<UpdateCheckResult, String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
+    let current = state.ota.effective_version(env!("CARGO_PKG_VERSION"));
     let feed_url = state.prefs.lock().update_feed_url.clone();
 
     #[cfg(feature = "updater")]
@@ -1073,27 +1077,60 @@ pub async fn check_for_updates(
     }
 
     let _ = app;
-    Ok(updater::fetch_releases_and_evaluate(
+    Ok(updater::fetch_releases_and_evaluate_with_ota(
         &state.http,
         &current,
         feed_url.as_deref(),
+        Some(env!("BITCHORD_NATIVE_HASH")),
     )
     .await)
 }
 
 #[tauri::command]
 pub async fn download_update(
-    installer_url: String,
+    installer_url: Option<String>,
     file_name: Option<String>,
     expected_sha256: Option<String>,
+    update_kind: Option<String>,
+    target_version: Option<String>,
+    web_bundle_url: Option<String>,
+    web_bundle_sha256: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let http = state.http.clone();
     let app_progress = app.clone();
+
+    if update_kind.as_deref() == Some("web") {
+        let url = web_bundle_url.ok_or_else(|| "Missing web bundle URL".to_string())?;
+        let ver = target_version.ok_or_else(|| "Missing target OTA version".to_string())?;
+        let dir = updater::download_and_extract_web_bundle(
+            &http,
+            &url,
+            &ver,
+            web_bundle_sha256.as_deref(),
+            move |progress| {
+                let _ = app_progress.emit("updater://progress", &progress);
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        state
+            .ota
+            .activate(
+                &ver,
+                env!("CARGO_PKG_VERSION"),
+                env!("BITCHORD_NATIVE_HASH"),
+                dir.clone(),
+            )
+            .map_err(|e| e.to_string())?;
+        return Ok(dir.to_string_lossy().to_string());
+    }
+
+    let url = installer_url.ok_or_else(|| "Missing installer URL".to_string())?;
     let path = updater::download_installer(
         &http,
-        &installer_url,
+        &url,
         file_name.as_deref(),
         expected_sha256.as_deref(),
         move |progress| {
@@ -1103,6 +1140,21 @@ pub async fn download_update(
     .await
     .map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn schedule_install_on_exit(downloaded_path: String) -> Result<(), String> {
+    updater::save_pending_install(&PathBuf::from(&downloaded_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_scheduled_install() -> Result<(), String> {
+    updater::clear_pending_install().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn ota_mark_healthy(state: State<'_, AppState>) -> Result<(), String> {
+    state.ota.mark_healthy().map_err(|e| e.to_string())
 }
 
 #[tauri::command]

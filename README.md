@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.80.2-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.80.2%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.81.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.81.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.80.2`
-> **BitChord Desktop v1.80.2 is now available for Windows!**
-> Improves **cross-device YouTube playback recovery** (mid-stream `RECOVERABLE` refusal failover, BotGuard `Create` bridge fallback, specific stream error labels, and proxy transport logging), adds **Copy playback log** in Settings (with automatic URL/token redaction), and replaces tapered horizontal bars and slider tracks with crisp **`rounded-pill` (`1000px`)** capsules.
+> ### 🎉 Release `v1.81.0`
+> **BitChord Desktop v1.81.0 is now available for Windows!**
+> Introduces **In-App Partial Web Updates (`OverlayAssets` Web OTA, ~2.99 MB)** that apply UI/JS/CSS updates without closing or reinstalling the app, **decoupled Download vs Apply** (`Restart & Install Now` / `Install on Exit` for major and native updates), automatic **boot rollback protection**, and a wider **Liquid Glass volume bar** in Full Screen Player.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.80.2`)
+## 🚦 Release & Feature Status (`v1.81.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -284,7 +284,13 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.80.2` (Current Release - `Z` Bump)
+### `v1.81.0` (Current Release - `A` Bump)
+- **Two-Path In-App Updater (`ota_assets.rs`, `updater.rs`, `commands.rs`, `UpdateBannerAndGate.tsx`):** Added `OverlayAssets` over `tauri::Context::assets` (preserving `http://tauri.localhost` origin, `localStorage`, and `IndexedDB`) with deterministic `BITCHORD_NATIVE_HASH` gating, SHA-256 verification, zip-slip protection, and boot auto-rollback. Minor/patch web-only releases now download a small `~2.99 MB` `bitchord-web-<version>.zip` inside the app (excluding heavy `.onnx`/`.wasm` binaries) and prompt `Reload UI Now` / `Later`.
+- **No Auto-Exit After Download (`UpdateBannerAndGate.tsx`, `lib.rs`):** Decoupled downloading from restarting for major and native updates, offering `Restart & Install Now` and `Install on Exit` (silent `-NoRelaunch` apply on natural exit).
+- **Liquid Glass Volume Bar (`FullScreenPlayer.tsx`):** Redesigned the full-screen volume bar into a wider `10px` layered Liquid Glass capsule with a `18px` frosted glass thumb, distinct from the flat `6px` song scrubber, while preserving native range keyboard/screen-reader accessibility, mouse-wheel volume, and Bit-Perfect lock behavior.
+- **Release Packaging (`scripts/build-web-ota.ps1`):** Added Web OTA bundle and `update-manifest.json` generation to the release workflow.
+
+### `v1.80.2` (`Z` Bump)
 - **Playback Failover & Diagnostics (`engine.ts`, `botguard.ts`, `ShakaPlayerAdapter.ts`, `proxy.rs`):** Handled `RECOVERABLE` `Server streaming error` refusals mid-stream so playback switches clients instead of stalling, added a bridge fallback when direct `BotGuard Create` fetches fail, split `HTTP_ERROR` into actionable LCD messages (`Stream verification failed`, `Empty stream response`, `Stream interrupted`, `Stream connection failed`), tracked concurrent `AbortController` instances in a `Set`, and logged sanitized loopback proxy transport failures.
 - **Copy Playback Log in Settings (`SettingsPage.tsx`, `trackLog.ts`):** Added a searchable `Copy playback log` action that exports the last 200 log entries plus session metadata with loopback URLs and tokens redacted.
 - **Uniform Capsule Bars & Volume Slider (`FullScreenPlayer.tsx` and horizontal bars):** Replaced elliptical `rounded-full` (`50%`) horizontal tracks, grab handles, progress bars, drop indicators, and the `Open Panel` pill button with `rounded-pill` (`1000px`), and added keyboard focus rings and subtle hover/active feedback on the full-screen volume thumb.

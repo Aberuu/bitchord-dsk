@@ -79,6 +79,7 @@ export function UpdateBannerAndGate({
   const [prefs, setPrefs] = useState<UpdaterPrefs | null>(initialPrefs);
   const [downloading, setDownloading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [scheduledOnExit, setScheduledOnExit] = useState(false);
   const [progress, setProgress] = useState<UpdateDownloadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [downloadedPath, setDownloadedPath] = useState<string | null>(
@@ -175,24 +176,30 @@ export function UpdateBannerAndGate({
     }
   }, []);
 
-  const downloadAndApply = useCallback(
+  const isWebOta = result?.updateKind === 'web' && Boolean(result?.webBundleUrl);
+
+  const downloadOnly = useCallback(
     async (target: UpdateCheckResult) => {
       if (previewMode) {
         setError('Preview mode: in-app download runs only inside BitChord Desktop.');
         return;
       }
-      if (downloadedPath) {
-        await applyUpdate(downloadedPath);
-        return;
-      }
-      if (!target.installerUrl) return;
+      const targetIsWeb = target.updateKind === 'web' && Boolean(target.webBundleUrl);
+      if (!targetIsWeb && !target.installerUrl) return;
       setDownloading(true);
+      setScheduledOnExit(false);
       setError(null);
       try {
         const path = await desktopApi.downloadUpdate(
-          target.installerUrl,
+          targetIsWeb ? null : target.installerUrl,
           target.installerFileName,
           target.installerSha256,
+          {
+            updateKind: targetIsWeb ? 'web' : 'full',
+            targetVersion: target.latestVersion,
+            webBundleUrl: target.webBundleUrl,
+            webBundleSha256: target.webBundleSha256,
+          },
         );
         setDownloadedPath(path);
         setResult((prev) =>
@@ -205,15 +212,30 @@ export function UpdateBannerAndGate({
             : prev,
         );
         setDownloading(false);
-        await applyUpdate(path);
       } catch (err) {
         setDownloading(false);
-        setApplying(false);
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [previewMode, downloadedPath, applyUpdate],
+    [previewMode],
   );
+
+  const handleInstallOnExit = useCallback(
+    async (path: string) => {
+      try {
+        await desktopApi.scheduleInstallOnExit(path);
+        setScheduledOnExit(true);
+        setModalOpen(false);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [setModalOpen],
+  );
+
+  const handleReloadUi = useCallback(() => {
+    window.location.reload();
+  }, []);
 
   const runCheck = useCallback(async () => {
     if (!desktop) return;
@@ -302,7 +324,7 @@ export function UpdateBannerAndGate({
   const pct =
     applying
       ? 100
-      : progress?.phase === 'verifying'
+      : progress?.phase === 'verifying' || progress?.phase === 'extracting'
         ? 100
         : progress?.totalBytes && progress.totalBytes > 0
           ? Math.min(100, Math.round((progress.receivedBytes / progress.totalBytes) * 100))
@@ -312,19 +334,30 @@ export function UpdateBannerAndGate({
 
   const versionLabel = result.latestVersion ?? 'latest';
   const hasNotes = Boolean(result.notes?.trim());
+  const ready = Boolean(downloadedPath);
   const subtitle = applying
     ? `Applying BitChord ${versionLabel} and restarting...`
     : downloading
       ? progress?.phase === 'verifying'
         ? `Verifying BitChord ${versionLabel}...`
-        : pct !== null
-          ? `Downloading BitChord ${versionLabel} (${pct}%)...`
-          : `Downloading BitChord ${versionLabel}...`
+        : progress?.phase === 'extracting'
+          ? `Applying quick update ${versionLabel} inside BitChord...`
+          : pct !== null
+            ? `Downloading BitChord ${versionLabel} (${pct}%)...`
+            : `Downloading BitChord ${versionLabel}...`
       : error
         ? `Couldn't install BitChord ${versionLabel}.`
-        : mandatory
-          ? `BitChord ${versionLabel} is required (${result.majorPatchLag} major patches behind).`
-          : `BitChord ${versionLabel} is available to download.`;
+        : ready
+          ? isWebOta
+            ? `BitChord ${versionLabel} is ready. Reload the interface to apply (no reinstall needed).`
+            : scheduledOnExit
+              ? `BitChord ${versionLabel} will install automatically when you close BitChord.`
+              : `BitChord ${versionLabel} is downloaded and ready to install.`
+          : mandatory
+            ? `BitChord ${versionLabel} is required (${result.majorPatchLag} major patches behind).`
+            : isWebOta
+              ? `BitChord ${versionLabel} quick update is available${result.webBundleSize ? ` (${formatBytes(result.webBundleSize)})` : ''}.`
+              : `BitChord ${versionLabel} is available to download.`;
 
   return (
     <div
@@ -373,7 +406,10 @@ export function UpdateBannerAndGate({
                   className={`h-full rounded-pill transition-[width] duration-150 ${
                     error ? 'bg-red' : 'bg-key'
                   } ${
-                    (downloading && pct === null) || applying || progress?.phase === 'verifying'
+                    (downloading && pct === null) ||
+                    applying ||
+                    progress?.phase === 'verifying' ||
+                    progress?.phase === 'extracting'
                       ? 'animate-pulse'
                       : ''
                   }`}
@@ -384,9 +420,11 @@ export function UpdateBannerAndGate({
                 <p className="mt-1.5 font-mono text-[11px] text-secondary">
                   {progress.phase === 'verifying'
                     ? 'Verifying SHA-256 checksum...'
-                    : progress.totalBytes
-                      ? `${formatBytes(progress.receivedBytes)} / ${formatBytes(progress.totalBytes)}`
-                      : formatBytes(progress.receivedBytes)}
+                    : progress.phase === 'extracting'
+                      ? 'Preparing updated interface...'
+                      : progress.totalBytes
+                        ? `${formatBytes(progress.receivedBytes)} / ${formatBytes(progress.totalBytes)}`
+                        : formatBytes(progress.receivedBytes)}
                 </p>
               )}
             </div>
@@ -431,10 +469,10 @@ export function UpdateBannerAndGate({
             )
           ) : error ? (
             <>
-              {result.installerUrl && (
+              {(result.installerUrl || isWebOta) && (
                 <button
                   type="button"
-                  onClick={() => void downloadAndApply(result)}
+                  onClick={() => void downloadOnly(result)}
                   className="flex min-h-[48px] w-full items-center justify-center text-[15px] font-semibold text-primary transition-colors hover:bg-primary/6"
                 >
                   Try Again
@@ -458,15 +496,64 @@ export function UpdateBannerAndGate({
                 {mandatory ? 'Exit BitChord' : 'Remind Me Later'}
               </button>
             </>
-          ) : (
-            <>
-              {result.installerUrl || downloadedPath ? (
+          ) : ready ? (
+            isWebOta ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => void downloadAndApply(result)}
+                  onClick={handleReloadUi}
                   className="flex min-h-[48px] w-full items-center justify-center text-[15px] font-semibold text-key transition-colors hover:bg-primary/6"
                 >
-                  {downloadedPath ? 'Update & Restart Now' : 'Download Now'}
+                  Reload UI Now
+                </button>
+                {!mandatory && (
+                  <button
+                    type="button"
+                    onClick={dismissLater}
+                    className="flex min-h-[48px] w-full items-center justify-center border-t border-(--labelDivider) text-[15px] font-normal text-secondary transition-colors hover:bg-primary/6 hover:text-primary"
+                  >
+                    Later
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => downloadedPath && void applyUpdate(downloadedPath)}
+                  className="flex min-h-[48px] w-full items-center justify-center text-[15px] font-semibold text-key transition-colors hover:bg-primary/6"
+                >
+                  Restart &amp; Install Now
+                </button>
+                {!mandatory && (
+                  <button
+                    type="button"
+                    onClick={() => downloadedPath && void handleInstallOnExit(downloadedPath)}
+                    className="flex min-h-[48px] w-full items-center justify-center border-t border-(--labelDivider) text-[15px] font-normal text-primary/90 transition-colors hover:bg-primary/6"
+                  >
+                    Install on Exit
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={mandatory ? () => void desktopApi.exitApp() : dismissLater}
+                  className={`flex min-h-[48px] w-full items-center justify-center border-t border-(--labelDivider) text-[15px] font-normal transition-colors hover:bg-primary/6 ${
+                    mandatory ? 'text-red' : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  {mandatory ? 'Exit BitChord' : 'Remind Me Later'}
+                </button>
+              </>
+            )
+          ) : (
+            <>
+              {result.installerUrl || isWebOta ? (
+                <button
+                  type="button"
+                  onClick={() => void downloadOnly(result)}
+                  className="flex min-h-[48px] w-full items-center justify-center text-[15px] font-semibold text-key transition-colors hover:bg-primary/6"
+                >
+                  {isWebOta ? 'Download Quick Update' : 'Download Now'}
                 </button>
               ) : result.releaseUrl ? (
                 <a

@@ -518,7 +518,7 @@ checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
 
 [[package]]
 name = "bitchord-desktop"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "core-auth"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "core-downloads"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "core-integrations"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1187,11 +1187,12 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.58.0",
+ "zip",
 ]
 
 [[package]]
 name = "core-lyrics"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "core-auth",
@@ -1202,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "core-playback"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -1222,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "core-sources"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1245,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "core-stats"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1261,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "core-youtube"
-version = "1.80.2"
+version = "1.81.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8734,6 +8735,7 @@ checksum = "a9534624d547e3f516ecde0ed9a70d37788f01d340efcfdd03bf3ea8e163c1d0"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "libc",

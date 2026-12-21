@@ -33,9 +33,14 @@ Follow these steps to build production Windows installers cleanly:
    if ($bad) { throw "Forbidden dynamic MinGW DLL imports found: $($bad -join ', ')" }
    ```
 
-5. **Verify output installers:**
+5. **Verify output installers & build Web OTA manifest:**
    - `target\release\bundle\nsis\BitChord_<version>_x64-setup.exe`
    - `target\release\bundle\msi\BitChord_<version>_x64_en-US.msi`
+   - Build the lightweight Web OTA bundle (`*.onnx` and `*.wasm` excluded) and `update-manifest.json`:
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-web-ota.ps1 -Version <version> -InstallerPath "target\release\bundle\nsis\BitChord_<version>_x64-setup.exe"
+     ```
+   - Outputs: `target\release\bundle\ota\bitchord-web-<version>.zip` and `target\release\bundle\ota\update-manifest.json`.
 
 6. **Publish GitHub Release:**
    Write clear, user-friendly release notes (avoiding raw internal filenames) to a UTF-8 Markdown file (`release-notes.md`), then create the release:
@@ -44,10 +49,10 @@ Follow these steps to build production Windows installers cleanly:
    - **<Feature/Fix Title>:** <Clear 1-sentence explanation of what changed for the user.>
 
    ### Windows x64 Installers
-   - `BitChord_<version>_x64-setup.exe` — Standard Windows Installer (NSIS)
-   - `BitChord_<version>_x64_en-US.msi` — Enterprise / Windows Installer (MSI)
+   - `BitChord_<version>_x64-setup.exe` - Standard Windows Installer (NSIS)
+   - `BitChord_<version>_x64_en-US.msi` - Enterprise / Windows Installer (MSI)
    ```
    ```powershell
-   gh release create v<version> "target\release\bundle\nsis\BitChord_<version>_x64-setup.exe" "target\release\bundle\msi\BitChord_<version>_x64_en-US.msi" --title "BitChord Desktop v<version>" --notes-file release-notes.md
+   gh release create v<version> "target\release\bundle\nsis\BitChord_<version>_x64-setup.exe" "target\release\bundle\msi\BitChord_<version>_x64_en-US.msi" "target\release\bundle\ota\bitchord-web-<version>.zip" "target\release\bundle\ota\update-manifest.json" --title "BitChord Desktop v<version>" --notes-file release-notes.md
    Remove-Item release-notes.md -ErrorAction SilentlyContinue
    ```
