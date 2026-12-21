@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.80.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.80.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.80.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.80.1%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.80.0`
-> **BitChord Desktop v1.80.0 is now available for Windows!**
-> Introducing **Lossless & Hi-Res Addon Streaming (DASH/HLS)**, **Queue-Ahead Source Prefetching**, **Manifest-Based Offline Downloads** (`MPD`/`M3U8` segment assembly in `core-downloads`), and **Bulk Addon Import** (`SourcesPage`).
+> ### 🎉 Release `v1.80.1`
+> **BitChord Desktop v1.80.1 is now available for Windows!**
+> Introducing **Lossless & Hi-Res Addon Streaming (DASH/HLS)**, **Queue-Ahead Source Prefetching**, **Manifest-Based Offline Downloads** (`MPD`/`M3U8` segment assembly in `core-downloads`), **Bulk Addon Import** (`SourcesPage`), and preserved sanitized mid-track playback failure diagnostics when backup fallback is exhausted.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.80.0`)
+## 🚦 Release & Feature Status (`v1.80.1`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -284,7 +284,10 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.80.0` (Current Release — `Y` Bump)
+### `v1.80.1` (Current Release — `Z` Bump)
+- **Preserved Mid-Track Playback Fallback Reason (`player.ts`):** Passed the sanitized mid-track stream failure message (`fallbackReason`) through `startAt` when switching to `backupOnly` recovery, so if backup sources also fail to play the track, the UI reports the real underlying playback error instead of a generic fallback message.
+
+### `v1.80.0` (`Y` Bump)
 - **Quality-Tiered Addons & Runtime Caching (`core-sources`, `core-auth`, `src-tauri`):** Added `StreamQualityTier` (`Lossless` / `High` / `Low`) routing, `AddonRuntimeCache` (`sources_clear_addon_caches`), `search_metadata` option in `StoredAddonConfig`, adaptive `transport` (`dash`/`hls`), `hi_res`, `dolby_atmos`, and `quality_label` fields, plus expanded lossless capability detection (`24-bit`, `wav`, `hi_res`).
 - **DASH Playback & Queue-Ahead Source Prefetching (`player.ts`, `sourceResolver.ts`):** Integrated Shaka Player DASH playback (`isDashStream`) for adaptive addon streams routed through the local proxy, and added upcoming-queue source prefetching (`prefetchUpcomingSources`, up to 3 tracks ahead) for instant lossless playback transitions.
 - **Manifest Offline Downloads (`core-downloads/manifest_download.rs`, `downloadHelper.ts`):** Added DASH (`MPD`) `SegmentTemplate`/`SegmentTimeline` and HLS (`M3U8`) segment parsing, DRM (`ContentProtection`) rejection, segment merging, and lossless addon offline download resolution (`resolveDownloadSource` honoring `allowDownloads`).

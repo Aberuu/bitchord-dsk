@@ -934,7 +934,12 @@ function getDecks(): Promise<Deck[]> {
           fatalBackupAttempted.add(videoId);
           const resumeSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
           trackLog.w(`YouTube stream failed mid-track (${message}); switching to backup source`, videoId);
-          void startAt(index, { startSec: resumeSec, autoplay: true, backupOnly: true });
+          void startAt(index, {
+            startSec: resumeSec,
+            autoplay: true,
+            backupOnly: true,
+            fallbackReason: sanitizeUiErrorMessage(message),
+          });
           return;
         }
         trackLog.e(`stopped: ${message}`, videoId);
@@ -2650,7 +2655,19 @@ async function upgradeActiveTrackToSource(params: {
 /** Loads queue[at] into the deck in front and plays it. `auto` marks a move the player made on its own. */
 async function startAt(
   at: number,
-  { startSec = 0, auto = false, autoplay = true, backupOnly = false } = {},
+  {
+    startSec = 0,
+    auto = false,
+    autoplay = true,
+    backupOnly = false,
+    fallbackReason,
+  }: {
+    startSec?: number;
+    auto?: boolean;
+    autoplay?: boolean;
+    backupOnly?: boolean;
+    fallbackReason?: string;
+  } = {},
 ): Promise<void> {
   const state = usePlayer.getState();
   const entry = state.queue[at];
@@ -2986,7 +3003,7 @@ async function startAt(
 
     if (backupOnly) {
       if (await tryBackupFallback()) return;
-      throw new Error('No YouTube client or backup music client would play this track');
+      throw new Error(fallbackReason || 'No YouTube client or backup music client would play this track');
     }
 
     if (!extensionReady()) {
