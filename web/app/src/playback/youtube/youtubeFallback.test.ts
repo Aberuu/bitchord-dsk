@@ -388,4 +388,86 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     expect(sanitizeUiErrorMessage(`Shaka 1001 HTTP 403 ${rawUri}`)).toBe('Stream blocked (HTTP 403)');
     expect(sanitizeUiErrorMessage(`failed fetching ${rawUri}`)).toBe('Could not play this track');
   });
+
+  it('distinguishes HTTP_ERROR causes for player UI diagnostics', () => {
+    const serverErr = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Server streaming error',
+    );
+    const emptyErr = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Empty response with no redirect information',
+    );
+    const abortedErr = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'UMP stream processing was aborted but did not produce a result.',
+    );
+    const netErr = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'http://127.0.0.1:54321/token/proxy?url=https%3A%2F%2Frr1.googlevideo.com',
+      new TypeError('Failed to fetch'),
+    );
+
+    expect(formatPlaybackError(serverErr)).toBe('Stream verification failed');
+    expect(formatPlaybackError(emptyErr)).toBe('Empty stream response');
+    expect(formatPlaybackError(abortedErr)).toBe('Stream interrupted');
+    expect(formatPlaybackError(netErr)).toBe('Stream connection failed');
+  });
+
+  it('recovers mid-stream on RECOVERABLE Server streaming error refusals', async () => {
+    const audio = new Audio();
+    const engine = new YouTubeEngine(audio);
+    const loadSpy = vi.spyOn(engine, 'load').mockResolvedValue({
+      videoId: 'vid-sabr-refusal',
+      title: 'Recovered Track',
+      author: 'Artist',
+      durationSec: 200,
+      thumbnails: [],
+      client: 'VISIONOS',
+      format: '140 mp4a 128kbps direct',
+      stream: {
+        codec: 'AAC',
+        itag: '140',
+        bitrateKbps: 128,
+        sampleRateHz: 44100,
+        channels: 2,
+        mode: 'direct',
+      },
+      loudnessDb: null,
+    });
+    const recoveredSpy = vi.fn();
+    engine.onRecovered = recoveredSpy;
+    engine.shouldResumeOnRecover = () => true;
+
+    (engine as unknown as { current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } }).current = {
+      videoId: 'vid-sabr-refusal',
+      client: 'YTMUSIC',
+      signed: true,
+      mode: 'SABR',
+    };
+
+    const recoverableRefusal = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Server streaming error',
+    );
+
+    (engine as unknown as { onShakaError: (e: shaka.util.Error) => void }).onShakaError(recoverableRefusal);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(loadSpy).toHaveBeenCalledWith('vid-sabr-refusal', { startSec: 0, autoplay: true, preferSabr: false });
+    expect(clientsFor('vid-sabr-refusal', true)).not.toContain('YTMUSIC');
+    expect(recoveredSpy).toHaveBeenCalledTimes(1);
+    expect(recoveredSpy.mock.calls[0]![0].client).toBe('VISIONOS');
+  });
 });

@@ -719,7 +719,7 @@ export function BulkAddonImportModal({ onDismiss }: { onDismiss: () => void }) {
 
         {busy && progress && (
           <div className="mt-3" role="status" aria-live="polite">
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-quaternary">
+            <div className="h-1.5 w-full overflow-hidden rounded-pill bg-quaternary">
               <div
                 className="h-full bg-key transition-[width] duration-150"
                 style={{ width: `${Math.round((progress.current / progress.total) * 100)}%` }}

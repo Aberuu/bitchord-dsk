@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.80.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.80.1%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.80.2-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.80.2%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.80.1`
-> **BitChord Desktop v1.80.1 is now available for Windows!**
-> Introducing **Lossless & Hi-Res Addon Streaming (DASH/HLS)**, **Queue-Ahead Source Prefetching**, **Manifest-Based Offline Downloads** (`MPD`/`M3U8` segment assembly in `core-downloads`), **Bulk Addon Import** (`SourcesPage`), and preserved sanitized mid-track playback failure diagnostics when backup fallback is exhausted.
+> ### 🎉 Release `v1.80.2`
+> **BitChord Desktop v1.80.2 is now available for Windows!**
+> Improves **cross-device YouTube playback recovery** (mid-stream `RECOVERABLE` refusal failover, BotGuard `Create` bridge fallback, specific stream error labels, and proxy transport logging), adds **Copy playback log** in Settings (with automatic URL/token redaction), and replaces tapered horizontal bars and slider tracks with crisp **`rounded-pill` (`1000px`)** capsules.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.80.1`)
+## 🚦 Release & Feature Status (`v1.80.2`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -284,7 +284,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.80.1` (Current Release — `Z` Bump)
+### `v1.80.2` (Current Release - `Z` Bump)
+- **Playback Failover & Diagnostics (`engine.ts`, `botguard.ts`, `ShakaPlayerAdapter.ts`, `proxy.rs`):** Handled `RECOVERABLE` `Server streaming error` refusals mid-stream so playback switches clients instead of stalling, added a bridge fallback when direct `BotGuard Create` fetches fail, split `HTTP_ERROR` into actionable LCD messages (`Stream verification failed`, `Empty stream response`, `Stream interrupted`, `Stream connection failed`), tracked concurrent `AbortController` instances in a `Set`, and logged sanitized loopback proxy transport failures.
+- **Copy Playback Log in Settings (`SettingsPage.tsx`, `trackLog.ts`):** Added a searchable `Copy playback log` action that exports the last 200 log entries plus session metadata with loopback URLs and tokens redacted.
+- **Uniform Capsule Bars & Volume Slider (`FullScreenPlayer.tsx` and horizontal bars):** Replaced elliptical `rounded-full` (`50%`) horizontal tracks, grab handles, progress bars, drop indicators, and the `Open Panel` pill button with `rounded-pill` (`1000px`), and added keyboard focus rings and subtle hover/active feedback on the full-screen volume thumb.
+
+### `v1.80.1` (`Z` Bump)
 - **Preserved Mid-Track Playback Fallback Reason (`player.ts`):** Passed the sanitized mid-track stream failure message (`fallbackReason`) through `startAt` when switching to `backupOnly` recovery, so if backup sources also fail to play the track, the UI reports the real underlying playback error instead of a generic fallback message.
 
 ### `v1.80.0` (`Y` Bump)

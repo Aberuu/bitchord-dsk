@@ -436,4 +436,16 @@ describe('FullScreenPlayer exit animation and Ctrl+K search', () => {
     expect(host.querySelector('footer button[aria-label="Guitar chords"]')).toBeNull();
     expect(host.querySelector('[data-testid="mock-chords-full"]')).toBeNull();
   });
+
+  it('uses rounded-pill tracks on the horizontal volume slider instead of elliptical rounded-full', () => {
+    renderFs(false);
+    const slider = host.querySelector<HTMLInputElement>('input[type="range"][aria-label="Volume"]')!;
+    expect(slider).toBeTruthy();
+    expect(slider.className).toContain('[&::-webkit-slider-runnable-track]:rounded-pill');
+    expect(slider.className).toContain('[&::-moz-range-track]:rounded-pill');
+    expect(slider.className).not.toContain('[&::-webkit-slider-runnable-track]:rounded-full');
+    expect(slider.className).not.toContain('[&::-moz-range-track]:rounded-full');
+    expect(slider.className).toContain('focus-visible:[&::-webkit-slider-thumb]:ring-2');
+    expect(slider.className).toContain('focus-visible:[&::-moz-range-thumb]:ring-2');
+  });
 });

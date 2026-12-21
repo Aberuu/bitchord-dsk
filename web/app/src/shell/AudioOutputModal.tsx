@@ -150,7 +150,7 @@ function AudioOutputModalContent() {
         className="w-[min(420px,95vw)] overflow-hidden rounded-[24px] border border-(--labelDivider) bg-(--systemStandardThickMaterialSover) p-4 text-primary shadow-[0_24px_64px_rgba(0,0,0,0.48)] outline-none backdrop-blur-2xl animate-zoom"
         style={{ backdropFilter: 'saturate(200%) blur(28px)' }}
       >
-        <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-secondary/35 sm:hidden" aria-hidden="true" />
+        <div className="mx-auto mb-3 h-1 w-9 rounded-pill bg-secondary/35 sm:hidden" aria-hidden="true" />
         <div className="mb-3.5 flex items-center justify-between px-1">
           <h2 id="audio-output-title" className="type-[700_18px/22px] text-primary">
             Audio output
@@ -368,7 +368,7 @@ function AudioOutputModalContent() {
               onChange={(e) => {
                 if (!bitPerfectActive) setVolume(Number(e.currentTarget.value));
               }}
-              className={`h-1.5 flex-1 appearance-none rounded-full bg-secondary/30 accent-primary ${
+              className={`h-1.5 flex-1 appearance-none rounded-pill bg-secondary/30 accent-primary ${
                 bitPerfectActive ? 'cursor-not-allowed' : 'cursor-pointer'
               }`}
             />

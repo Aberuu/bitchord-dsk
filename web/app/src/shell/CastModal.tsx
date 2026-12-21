@@ -318,7 +318,7 @@ function CastModalContent({ previewKind, onExitPreview }: CastModalContentProps)
                       value={muted ? 0 : remoteLevel}
                       aria-label="Receiver volume"
                       onChange={(ev) => setVolume(Number(ev.currentTarget.value))}
-                      className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-secondary/30 accent-primary"
+                      className="h-1.5 flex-1 cursor-pointer appearance-none rounded-pill bg-secondary/30 accent-primary"
                     />
                     <span className="w-9 text-right text-[12px] tabular-nums text-secondary">
                       {Math.round((muted ? 0 : remoteLevel) * 100)}%

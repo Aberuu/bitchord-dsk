@@ -1,9 +1,11 @@
 import {
   Archive,
   AudioLines,
+  Check,
   ChevronRight,
   CircleArrowDown,
   CirclePlay,
+  ClipboardCopy,
   FileMusic,
   Keyboard,
   MessageSquareQuote,
@@ -19,7 +21,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { DeveloperWatermark } from '@/components/DeveloperWatermark';
 import { PageHeader } from '@/components/PageHeader';
@@ -28,6 +30,7 @@ import { getBootstrapSnapshot, isTauriDesktop } from '@/desktop/tauriBridge';
 import { useAudioPipeline } from '@/desktop/useAudioPipeline';
 import { useYtAuth } from '@/extension/useYtAuth';
 import { useParty } from '@/party/useParty';
+import { formatPlaybackLogForCopy, useTrackLog } from '@/playback/trackLog';
 import { usePlayer, type StreamingQuality } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { settingsUi } from './settingsStyles';
@@ -101,10 +104,43 @@ function qualityLabel(q: StreamingQuality): string {
   return 'Normal';
 }
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback for restricted focus contexts.
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export default function SettingsPage() {
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [logCopyState, setLogCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const yt = useYtAuth();
   const party = useParty();
@@ -128,6 +164,21 @@ export default function SettingsPage() {
       : activeAccount?.handle || activeAccount?.name || 'YouTube Music, Spotify, Discord & Scrobbling';
 
   const version = getBootstrapSnapshot()?.version ?? '0.1.0';
+
+  const handleCopyPlaybackLog = useCallback(async () => {
+    const player = usePlayer.getState();
+    const payload = formatPlaybackLogForCopy(useTrackLog.getState().lines, {
+      version,
+      ytSignedIn: Boolean(activeAccount),
+      trackId: player.nowPlaying?.videoId ?? null,
+      status: player.status,
+      error: player.error,
+    });
+    const ok = await copyText(payload);
+    setLogCopyState(ok ? 'copied' : 'failed');
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setLogCopyState('idle'), 2200);
+  }, [activeAccount, version]);
 
   const searchIndex = useMemo<SearchEntry[]>(
     () => [
@@ -242,8 +293,15 @@ export default function SettingsPage() {
         keywords: 'keyboard shortcuts hotkeys keybindings fullscreen mute lyrics queue seek volume',
         action: () => setShortcutsOpen(true),
       },
+      {
+        id: 'playback-log',
+        title: 'Copy playback log',
+        subtitle: 'Copy recent playback diagnostics without tokens or stream URLs',
+        keywords: 'playback log debug diagnostics copy error stream failed connection',
+        action: () => void handleCopyPlaybackLog(),
+      },
     ],
-    [pipeline.shortSubtitle, setPipelineOpen, setShortcutsOpen],
+    [handleCopyPlaybackLog, pipeline.shortSubtitle, setPipelineOpen, setShortcutsOpen],
   );
 
   const trimmed = query.trim().toLowerCase();
@@ -496,7 +554,27 @@ export default function SettingsPage() {
                 title="Keyboard shortcuts"
                 value="?"
               />
+              <HubRow
+                onClick={() => void handleCopyPlaybackLog()}
+                icon={
+                  logCopyState === 'copied' ? (
+                    <Check size={20} strokeWidth={2.1} aria-hidden="true" />
+                  ) : (
+                    <ClipboardCopy size={20} strokeWidth={1.9} aria-hidden="true" />
+                  )
+                }
+                title="Copy playback log"
+                subtitle="Copy recent diagnostics without tokens or local stream URLs"
+                value={logCopyState === 'copied' ? 'Copied' : logCopyState === 'failed' ? 'Failed' : null}
+              />
             </section>
+            <span className="sr-only" role="status" aria-live="polite">
+              {logCopyState === 'copied'
+                ? 'Playback log copied to clipboard'
+                : logCopyState === 'failed'
+                  ? 'Failed to copy playback log'
+                  : ''}
+            </span>
 
             <DeveloperWatermark variant="footer" version={version} />
           </>

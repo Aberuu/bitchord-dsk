@@ -54,12 +54,32 @@ class BotguardService {
       'x-user-agent': 'grpc-web-javascript/0.1',
     };
 
-    const challengeResponse = await fetch(buildURL('Create', true), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify([REQUEST_KEY]),
-    });
-    const challenge = parseChallengeData(await challengeResponse.json());
+    const createUrl = buildURL('Create', true);
+    const createBody = JSON.stringify([REQUEST_KEY]);
+    let rawChallenge: Record<string, unknown>;
+    try {
+      const challengeResponse = await fetch(createUrl, {
+        method: 'POST',
+        headers,
+        body: createBody,
+      });
+      if (!challengeResponse.ok) throw new Error(`Create answered ${challengeResponse.status}`);
+      rawChallenge = (await challengeResponse.json()) as Record<string, unknown>;
+    } catch (directError) {
+      // Fallback via bridge when WebView2 cannot reach api/jnn directly.
+      const bridge = getBridge();
+      if (!bridge) throw directError;
+      trackLog.w(`BotGuard Create direct fetch failed (${String(directError)}); trying bridge`);
+      const bridged = await bridge.call('yt.fetch', {
+        url: createUrl,
+        method: 'POST',
+        headers,
+        body: createBody,
+      });
+      if (bridged.status !== 200) throw new Error(`Create answered ${bridged.status}`);
+      rawChallenge = JSON.parse(bridged.body) as Record<string, unknown>;
+    }
+    const challenge = parseChallengeData(rawChallenge);
     if (!challenge) throw new Error('BotGuard returned no challenge');
     this.challenge = challenge;
 

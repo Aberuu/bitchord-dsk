@@ -571,7 +571,7 @@ export class YouTubeEngine {
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current || !critical) return;
+    if (this.loading || !current || (!critical && !isRefusal(error))) return;
 
     // Reset recovery counter when switching tracks; stop instead of infinite retries on the same track.
     if (this.recoveryState.videoId !== current.videoId) {
@@ -671,6 +671,9 @@ export function formatPlaybackError(error: unknown): string {
       return 'Stream timed out';
     }
     if (error.code === shaka.util.Error.Code.HTTP_ERROR) {
+      if (error.data?.[0] === 'Server streaming error') return 'Stream verification failed';
+      if (error.data?.[0] === 'Empty response with no redirect information') return 'Empty stream response';
+      if (error.data?.[0] === 'UMP stream processing was aborted but did not produce a result.') return 'Stream interrupted';
       return 'Stream connection failed';
     }
     return 'Could not play this track';

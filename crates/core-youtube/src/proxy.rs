@@ -367,6 +367,7 @@ async fn handle_proxy(
     let upstream = match req.send().await {
         Ok(r) => r,
         Err(err) => {
+            tracing::warn!("Loopback proxy transport failed ({target_log}): {err}");
             let mut resp = (StatusCode::BAD_GATEWAY, err.to_string()).into_response();
             cors_headers(resp.headers_mut());
             return resp;

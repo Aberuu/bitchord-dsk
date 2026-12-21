@@ -465,7 +465,7 @@ export default function PlaybackSettingsPage() {
                             );
                           });
                       }}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-quaternary px-3.5 py-1.5 type-footnote-emphasized text-primary transition-colors hover:bg-tertiary"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-pill bg-quaternary px-3.5 py-1.5 type-footnote-emphasized text-primary transition-colors hover:bg-tertiary"
                     >
                       <span>Open Panel</span>
                       <ExternalLink size={13} aria-hidden="true" />

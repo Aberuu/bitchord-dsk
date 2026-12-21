@@ -43,7 +43,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   protected player: shaka.Player | null = null;
   private requestMetadataManager?: RequestMetadataManager;
   private cacheManager?: CacheManager;
-  private abortController?: AbortController;
+  private abortControllers = new Set<AbortController>();
 
   private requestFilter?: (type: shaka.net.NetworkingEngine.RequestType, request: shaka.extern.Request, context?: shaka.extern.RequestContext) => Promise<void>;
   private responseFilter?: (type: shaka.net.NetworkingEngine.RequestType, response: shaka.extern.Response, context?: shaka.extern.RequestContext) => Promise<void>;
@@ -85,13 +85,13 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     });
 
     const controller = new AbortController();
-    this.abortController = controller;
+    this.abortControllers.add(controller);
 
     const init: RequestInit = {
       body: request.body as any || undefined,
       headers,
       method: request.method,
-      signal: this.abortController.signal,
+      signal: controller.signal,
       credentials: request.allowCrossSiteCredentials ? 'include' : undefined
     };
 
@@ -120,6 +120,10 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       timer.tickAfter(timeoutMs / 1000);
       operation.finally(() => timer.stop());
     }
+
+    operation.finally(() => {
+      this.abortControllers.delete(controller);
+    });
 
     return operation;
   }
@@ -484,10 +488,10 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   }
 
   public dispose(): void {
-    if (this.abortController) {
-      this.abortController.abort();
-      this.abortController = undefined;
+    for (const controller of this.abortControllers) {
+      controller.abort();
     }
+    this.abortControllers.clear();
 
     if (this.player) {
       const networkingEngine = this.player.getNetworkingEngine();

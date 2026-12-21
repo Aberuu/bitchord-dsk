@@ -117,11 +117,13 @@ function Transport() {
 }
 
 const horizontalVolumeSlider = [
-  'mx-0 block h-4 flex-1 appearance-none bg-transparent',
-  '[&::-webkit-slider-runnable-track]:h-1.5 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
-  '[&::-moz-range-track]:h-1.5 [&::-moz-range-track]:rounded-full [&::-moz-range-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
-  '[&::-webkit-slider-thumb]:-mt-[4px] [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)]',
-  '[&::-moz-range-thumb]:size-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)]',
+  'mx-0 block h-4 flex-1 appearance-none bg-transparent focus-visible:outline-none',
+  '[&::-webkit-slider-runnable-track]:h-1.5 [&::-webkit-slider-runnable-track]:rounded-pill [&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
+  '[&::-moz-range-track]:h-1.5 [&::-moz-range-track]:rounded-pill [&::-moz-range-track]:bg-[linear-gradient(to_right,rgb(255_255_255/0.88)_var(--fill),rgb(255_255_255/0.22)_var(--fill))]',
+  '[&::-webkit-slider-thumb]:-mt-[4px] [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)] [&::-webkit-slider-thumb]:transition-transform [&::-webkit-slider-thumb]:duration-150',
+  'enabled:hover:[&::-webkit-slider-thumb]:scale-110 enabled:active:[&::-webkit-slider-thumb]:scale-95 focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-white/85 focus-visible:[&::-webkit-slider-thumb]:ring-offset-2 focus-visible:[&::-webkit-slider-thumb]:ring-offset-black/45',
+  '[&::-moz-range-thumb]:size-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.4)] [&::-moz-range-thumb]:transition-transform [&::-moz-range-thumb]:duration-150',
+  'enabled:hover:[&::-moz-range-thumb]:scale-110 enabled:active:[&::-moz-range-thumb]:scale-95 focus-visible:[&::-moz-range-thumb]:ring-2 focus-visible:[&::-moz-range-thumb]:ring-white/85 focus-visible:[&::-moz-range-thumb]:ring-offset-2 focus-visible:[&::-moz-range-thumb]:ring-offset-black/45',
 ].join(' ');
 
 function HorizontalVolumeBar({ onStep }: { onStep?: () => void }) {
@@ -375,7 +377,7 @@ export function FullScreenPlayer({
 
       {/* Top handle + Playing from caption matching Screenshot 5 */}
       <div className={`relative z-1 flex flex-none flex-col items-center pt-3.5 pb-1 transition-opacity duration-300${hidden}`}>
-        <div className="h-1 w-9 rounded-full bg-white/30" aria-hidden="true" />
+        <div className="h-1 w-9 rounded-pill bg-white/30" aria-hidden="true" />
         {playingFrom && (
           <p className="mt-1.5 max-w-[min(60vw,calc(100vw-220px))] truncate type-caption-1 text-white/75">
             Playing from {playingFrom}

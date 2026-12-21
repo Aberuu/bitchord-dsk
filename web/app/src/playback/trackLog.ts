@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { redactLoopbackUrls } from './errorSanitizer';
 
 /**
  * The web counterpart of the app's TrackLog: every step of resolving and
@@ -47,6 +48,35 @@ export const trackLog = {
   w: (message: string, about: string | null = null) => push('warn', message, about),
   e: (message: string, about: string | null = null) => push('error', message, about),
 };
+
+export interface PlaybackLogExportMeta {
+  version: string;
+  ytSignedIn: boolean;
+  trackId: string | null;
+  status: string;
+  error: string | null;
+}
+
+/** Formats recent playback log lines for sharing, stripping loopback URLs and tokens. */
+export function formatPlaybackLogForCopy(lines: LogLine[], meta: PlaybackLogExportMeta): string {
+  const header = [
+    `BitChord v${meta.version}`,
+    `YT signed in: ${meta.ytSignedIn ? 'yes' : 'no'}`,
+    `Status: ${meta.status}`,
+    meta.trackId ? `Track: ${meta.trackId}` : null,
+    meta.error ? `Error: ${redactLoopbackUrls(meta.error)}` : null,
+  ].filter((part): part is string => part !== null);
+
+  const recent = lines.slice(-200).map((line) => {
+    const sec = (line.t / 1000).toFixed(2);
+    const scope = line.about ? ` [${line.about}]` : '';
+    return `${sec}s ${line.level.toUpperCase()}${scope} ${redactLoopbackUrls(line.message)}`;
+  });
+
+  return recent.length > 0
+    ? `${header.join(' | ')}\n---\n${recent.join('\n')}`
+    : `${header.join(' | ')}\n---\n(no playback log entries yet)`;
+}
 
 /** Runs [block], logging how long it took whatever the outcome (StreamResolver's `timed`). */
 export async function timed<T>(label: string, about: string | null, block: () => Promise<T>): Promise<T> {

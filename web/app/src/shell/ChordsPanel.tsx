@@ -475,7 +475,7 @@ export function ChordsPanel({
               </span>
             )}
           </div>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-white/14" aria-hidden="true">
+          <div className="h-1 w-full overflow-hidden rounded-pill bg-white/14" aria-hidden="true">
             <div
               ref={progressBarRef}
               className="size-full origin-left bg-white/80 transition-transform duration-75"

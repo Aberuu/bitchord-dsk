@@ -368,9 +368,9 @@ export function UpdateBannerAndGate({
 
           {showProgressBar && (
             <div className="mt-3" aria-live="polite">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-primary/15">
+              <div className="h-1.5 w-full overflow-hidden rounded-pill bg-primary/15">
                 <div
-                  className={`h-full rounded-full transition-[width] duration-150 ${
+                  className={`h-full rounded-pill transition-[width] duration-150 ${
                     error ? 'bg-red' : 'bg-key'
                   } ${
                     (downloading && pct === null) || applying || progress?.phase === 'verifying'
