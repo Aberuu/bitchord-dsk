@@ -451,9 +451,13 @@ export async function resolveDownloadSource(
   });
 }
 
+export function isYouTubeVideoId(id: string): boolean {
+  return /^[A-Za-z0-9_-]{11}$/.test(id);
+}
+
 /**
  * Emergency backup resolver when YouTube Music is unavailable or refuses all clients.
- * Tries any untried enabled addons followed by built-in SoundCloud and JioSaavn.
+ * Tries untried enabled addons, then yt-dlp for exact YouTube video IDs, then SoundCloud and JioSaavn.
  */
 export async function resolveBackupPlaybackSource(
   track: Track,
@@ -470,16 +474,57 @@ export async function resolveBackupPlaybackSource(
   if (!latestSources.backupFallbackEnabled || opts.shouldCancel?.()) return null;
 
   const skip = opts.excludeSourceIds ?? new Set<string>();
-  const ordered: string[] = [];
-  for (const id of listEligibleSourceIds(opts)) {
-    if (!skip.has(id) && !ordered.includes(id)) ordered.push(id);
-  }
-  for (const builtIn of ['soundcloud', 'jiosaavn']) {
-    if (!skip.has(builtIn) && !ordered.includes(builtIn)) ordered.push(builtIn);
+  const backupTolerance = Math.max(latestSources.trackLengthToleranceSec, 15);
+  const addonIds = listEligibleSourceIds(opts).filter(
+    (id) => id !== 'jiosaavn' && id !== 'soundcloud' && !skip.has(id),
+  );
+  if (addonIds.length > 0) {
+    const addonMatch = await walkSourcesForTrack(track, addonIds, backupTolerance, opts);
+    if (addonMatch) return addonMatch;
+    if (opts.shouldCancel?.()) return null;
   }
 
-  const backupTolerance = Math.max(latestSources.trackLengthToleranceSec, 15);
-  return walkSourcesForTrack(track, ordered, backupTolerance, opts);
+  if (isYouTubeVideoId(track.videoId) && !skip.has('ytdlp')) {
+    try {
+      const ytdlpTimeoutMs = Math.max(opts.timeoutMs ?? 25_000, 25_000);
+      const payload = await withOptionalTimeout(
+        desktopApi.sourcesResolveYtdlpVideo(track.videoId),
+        ytdlpTimeoutMs,
+      );
+      if (opts.shouldCancel?.()) return null;
+      const artist = track.artists.map((a) => a.name).filter(Boolean).join(', ');
+      const candidate: SourceCandidateTrack = {
+        id: track.videoId,
+        sourceId: 'ytdlp',
+        sourceName: 'yt-dlp',
+        title: track.title,
+        artist,
+        album: track.album?.name ?? null,
+        durationSec: track.durationSec ?? null,
+        explicit: Boolean(track.explicit),
+        artworkUrl: null,
+        streamUrl: payload.stream.url,
+        headers: payload.stream.headers,
+        mimeType: payload.stream.mimeType,
+        format: payload.stream.format,
+        codec: payload.stream.codec,
+        bitrateKbps: payload.stream.bitrateKbps,
+        sampleRateHz: payload.stream.sampleRateHz,
+        bitDepth: payload.stream.bitDepth,
+        lossless: payload.stream.lossless,
+        transport: payload.stream.transport,
+        hiRes: payload.stream.hiRes,
+        dolbyAtmos: payload.stream.dolbyAtmos,
+        qualityLabel: payload.stream.qualityLabel,
+      };
+      return { payload, candidate };
+    } catch {
+      if (opts.shouldCancel?.()) return null;
+    }
+  }
+
+  const builtIns = ['soundcloud', 'jiosaavn'].filter((id) => !skip.has(id));
+  return walkSourcesForTrack(track, builtIns, backupTolerance, opts);
 }
 
 export function extensionForResolvedStream(payload: RegisteredSourceStreamPayload): string | null {

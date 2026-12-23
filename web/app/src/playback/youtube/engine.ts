@@ -73,7 +73,9 @@ const RETRY_STREAMING_SECONDS = 2;
 const STALLED_BUFFERED_UMP_THRESHOLD = 4;
 
 /** Upper bound for waiting on BotGuard before falling back to cold-start on WebPO SABR clients. */
-const WEBPO_FIRST_REQUEST_TIMEOUT_MS = 1_200;
+const WEBPO_FIRST_REQUEST_TIMEOUT_MS = 5_000;
+/** Longer wait right after an SPS=2 attestation refusal so SABR receives a freshly minted real token. */
+const WEBPO_REFRESHED_REQUEST_TIMEOUT_MS = 8_000;
 
 /** Waiting longer than this for the first audio means the client's stream isn't going to start. */
 const FIRST_AUDIO_TIMEOUT_MS = 15_000;
@@ -590,9 +592,13 @@ export class YouTubeEngine {
         if (webPoToken) return webPoToken;
         const minting = startMint();
         if (!minting) return coldStart;
+        const timeoutMs =
+          this.botguardRefreshedFor === videoId
+            ? WEBPO_REFRESHED_REQUEST_TIMEOUT_MS
+            : WEBPO_FIRST_REQUEST_TIMEOUT_MS;
         const raced = await Promise.race([
           minting,
-          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), WEBPO_FIRST_REQUEST_TIMEOUT_MS)),
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), timeoutMs)),
         ]);
         return raced ?? webPoToken ?? coldStart;
       });

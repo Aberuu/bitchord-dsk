@@ -11,6 +11,7 @@ import {
   listEligibleSourceIds,
   pickMatchingCandidate,
   prefetchUpcomingSources,
+  resolveBackupPlaybackSource,
   resolveDownloadSource,
   resolveReplacementSource,
 } from '@/playback/sourceResolver';
@@ -397,5 +398,113 @@ describe('sourceResolver & Track length tolerance', () => {
 
     clearPrefetchedSources();
     expect(getPrefetchedSource(TARGET_TRACK.videoId, 'lossless')).toBeNull();
+  });
+
+  it('prefers yt-dlp direct videoId resolution before SoundCloud and JioSaavn on backup fallback', async () => {
+    const ytTrack: Track = { ...TARGET_TRACK, videoId: 'dQw4w9WgXcQ' };
+    useSources.setState({
+      loaded: true,
+      addons: [],
+      jiosaavnEnabled: true,
+      backupFallbackEnabled: true,
+      trackLengthToleranceSec: 5,
+    });
+
+    const ytdlpSpy = vi.spyOn(desktopApi, 'sourcesResolveYtdlpVideo').mockResolvedValue({
+      proxyUrl: 'http://127.0.0.1:4444/tok/remote/ytdlp-1',
+      proxyKey: 'ytdlp-1',
+      stream: {
+        sourceId: 'ytdlp',
+        sourceName: 'yt-dlp',
+        trackId: 'dQw4w9WgXcQ',
+        url: 'https://rr1---sn.googlevideo.com/videoplayback?itag=140',
+        headers: {},
+        mimeType: 'audio/mp4',
+        format: 'm4a',
+        codec: 'AAC',
+        bitrateKbps: 128,
+        sampleRateHz: 44100,
+        bitDepth: null,
+        lossless: false,
+      },
+    });
+    const searchSpy = vi.spyOn(desktopApi, 'sourcesSearchSource');
+
+    const resolved = await resolveBackupPlaybackSource(ytTrack, {
+      streamingQuality: 'high',
+      outputMode: 'shared',
+      activeDevice: null,
+    });
+
+    expect(ytdlpSpy).toHaveBeenCalledWith('dQw4w9WgXcQ');
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(resolved?.payload.stream.sourceId).toBe('ytdlp');
+    expect(resolved?.candidate.sourceId).toBe('ytdlp');
+  });
+
+  it('falls through to SoundCloud and JioSaavn when yt-dlp fails or is excluded', async () => {
+    const ytTrack: Track = { ...TARGET_TRACK, videoId: 'dQw4w9WgXcQ' };
+    useSources.setState({
+      loaded: true,
+      addons: [],
+      jiosaavnEnabled: true,
+      backupFallbackEnabled: true,
+      trackLengthToleranceSec: 5,
+    });
+
+    vi.spyOn(desktopApi, 'sourcesResolveYtdlpVideo').mockRejectedValue(new Error('yt-dlp unavailable'));
+    const searchSpy = vi.spyOn(desktopApi, 'sourcesSearchSource').mockImplementation(async (sourceId) => {
+      if (sourceId === 'soundcloud') {
+        return [
+          makeCandidate({
+            id: 'sc-1',
+            sourceId: 'soundcloud',
+            sourceName: 'SoundCloud',
+            lossless: false,
+            format: 'mp3',
+            codec: 'MP3',
+            bitrateKbps: 128,
+          }),
+        ];
+      }
+      return [];
+    });
+    vi.spyOn(desktopApi, 'sourcesResolveCandidate').mockResolvedValue({
+      proxyUrl: 'http://127.0.0.1:4444/tok/remote/sc-1',
+      proxyKey: 'sc-1',
+      stream: {
+        sourceId: 'soundcloud',
+        sourceName: 'SoundCloud',
+        trackId: 'sc-1',
+        url: 'https://cf-media.sndcdn.com/sc-1.mp3',
+        headers: {},
+        mimeType: 'audio/mpeg',
+        format: 'mp3',
+        codec: 'MP3',
+        bitrateKbps: 128,
+        sampleRateHz: 44100,
+        bitDepth: null,
+        lossless: false,
+      },
+    });
+
+    const fallback = await resolveBackupPlaybackSource(ytTrack, {
+      streamingQuality: 'high',
+      outputMode: 'shared',
+      activeDevice: null,
+    });
+    expect(searchSpy).toHaveBeenCalledWith('soundcloud', expect.any(String), ytTrack.title, 'Mei Semones', 'high');
+    expect(fallback?.payload.stream.sourceId).toBe('soundcloud');
+
+    searchSpy.mockClear();
+    const ytdlpSpy = vi.spyOn(desktopApi, 'sourcesResolveYtdlpVideo').mockClear();
+    await resolveBackupPlaybackSource(ytTrack, {
+      streamingQuality: 'high',
+      outputMode: 'shared',
+      activeDevice: null,
+      excludeSourceIds: new Set(['ytdlp']),
+    });
+    expect(ytdlpSpy).not.toHaveBeenCalled();
+    expect(searchSpy).toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@ pub mod model;
 pub mod smb;
 pub mod soundcloud;
 pub mod webdav;
+pub mod ytdlp;
 
 pub use addon::{
     identify_and_probe, is_malformed_stream_url, probe_addon, resolve_addon_stream,
@@ -17,6 +18,7 @@ pub use model::{
     BackupClientHealth, RemoteTrackItem, ResolvedSourceStream, SmbStatusView, SourceCandidateTrack,
     SourcesSnapshot, StreamQualityTier, WebDavStatusView,
 };
+pub use ytdlp::YtdlpStatus;
 
 use anyhow::Result;
 use core_auth::{
@@ -334,6 +336,22 @@ impl SourcesService {
 
     pub async fn probe_backup_clients(&self) -> Vec<BackupClientHealth> {
         fallback::probe_backup_clients(&self.http).await
+    }
+
+    pub async fn ytdlp_status(&self) -> YtdlpStatus {
+        ytdlp::status().await
+    }
+
+    pub async fn ytdlp_install(&self) -> Result<YtdlpStatus> {
+        ytdlp::install_or_update(&self.http).await
+    }
+
+    pub async fn resolve_ytdlp_video(
+        &self,
+        video_id: &str,
+        auto_install: bool,
+    ) -> Result<ResolvedSourceStream> {
+        ytdlp::resolve_video_stream(&self.http, video_id, auto_install).await
     }
 
     pub fn smb_config(&self) -> Option<StoredSmbConfig> {

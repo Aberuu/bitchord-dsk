@@ -5,6 +5,7 @@ import { MediaHeader, NextRequestPolicy, SabrContextUpdate, StreamProtectionStat
 import { CacheManager } from 'googlevideo/utils';
 import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { desktopApi } from '@/desktop/tauriBridge';
 import * as bridgeModule from '@/extension/bridge';
 import * as ytAuth from '@/extension/useYtAuth';
 import { sanitizePlaybackUri, sanitizeUiErrorMessage } from '../errorSanitizer';
@@ -1644,5 +1645,39 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     // Direct fetch was only touched as fallback after bridge returned 500.
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     botguard.invalidate();
+  });
+
+  it('uses native desktop PoToken worker on Tauri and falls back to in-page BotGuard on error', async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    try {
+      const invalidateSpy = vi.spyOn(desktopApi, 'ytPoTokenInvalidate').mockResolvedValue();
+      const mintSpy = vi.spyOn(desktopApi, 'ytPoTokenMint').mockResolvedValue('native-pot-token==');
+      botguard.invalidate();
+      expect(invalidateSpy).toHaveBeenCalled();
+
+      const token = await botguard.mint('dQw4w9WgXcQ');
+      expect(token).toBe('native-pot-token==');
+      expect(mintSpy).toHaveBeenCalledWith('dQw4w9WgXcQ');
+
+      botguard.invalidate();
+      mintSpy.mockRejectedValueOnce(new Error('worker crashed'));
+      const bridgeCalls: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('direct fetch blocked'));
+      vi.spyOn(bridgeModule, 'getBridge').mockReturnValue({
+        transport: 'tauri',
+        call: vi.fn(async (method: string, params: { url: string }) => {
+          bridgeCalls.push(`${method}:${params.url}`);
+          return { status: 500, headers: {}, body: '{}', bodyEncoding: 'text', url: params.url };
+        }),
+        subscribe: () => () => {},
+      } as unknown as ReturnType<typeof bridgeModule.getBridge>);
+
+      const fallbackToken = await botguard.mint('vid-native-fail');
+      expect(fallbackToken).toBeUndefined();
+      expect(bridgeCalls.some((c) => c.includes('/api/jnn/v1/Create'))).toBe(true);
+    } finally {
+      delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      botguard.invalidate();
+    }
   });
 });

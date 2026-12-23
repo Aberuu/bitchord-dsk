@@ -475,6 +475,13 @@ export interface BackupClientHealth {
   latencyMs: number;
 }
 
+export interface YtdlpStatus {
+  installed: boolean;
+  path: string | null;
+  version: string | null;
+  managed: boolean;
+}
+
 export interface SourceCandidateTrack {
   id: string;
   sourceId: string;
@@ -823,6 +830,14 @@ export const desktopApi = {
   sourcesRelatedBackup: (sourceId: string, trackId: string, title: string, artist: string) =>
     invoke<SourceCandidateTrack[]>('sources_related_backup', { sourceId, trackId, title, artist }),
   sourcesProbeBackups: () => invoke<BackupClientHealth[]>('sources_probe_backups'),
+  sourcesYtdlpStatus: () => invoke<YtdlpStatus>('sources_ytdlp_status'),
+  sourcesYtdlpInstall: () => invoke<YtdlpStatus>('sources_ytdlp_install'),
+  sourcesResolveYtdlpVideo: (videoId: string) =>
+    invoke<RegisteredSourceStreamPayload>('sources_resolve_ytdlp_video', { videoId }),
+  ytPoTokenWarm: () => invoke<number>('yt_potoken_warm'),
+  ytPoTokenMint: (contentBinding: string) =>
+    invoke<string>('yt_potoken_mint', { contentBinding }),
+  ytPoTokenInvalidate: () => invoke<void>('yt_potoken_invalidate'),
   sourcesSetTolerance: (seconds: number) => invoke<SourcesSnapshot>('sources_set_tolerance', { seconds }),
   sourcesIdentifyAddon: (url: string, existingId?: string | null) =>
     invoke<AddonProbeResult>('sources_identify_addon', { url, existingId: existingId ?? null }),

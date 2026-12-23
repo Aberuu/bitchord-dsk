@@ -49,7 +49,8 @@ pub async fn search_backup_catalog(
 }
 
 pub async fn probe_backup_clients(http: &reqwest::Client) -> Vec<BackupClientHealth> {
-    let (sc_health, jio_health) = tokio::join!(
+    let (ytdlp_health, sc_health, jio_health) = tokio::join!(
+        crate::ytdlp::probe_health(),
         async {
             let started = Instant::now();
             match tokio::time::timeout(PROBE_TIMEOUT, soundcloud::search_tracks(http, "music")).await {
@@ -112,7 +113,7 @@ pub async fn probe_backup_clients(http: &reqwest::Client) -> Vec<BackupClientHea
         }
     );
 
-    vec![sc_health, jio_health]
+    vec![ytdlp_health, sc_health, jio_health]
 }
 
 fn push_deduped(

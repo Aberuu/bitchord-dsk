@@ -7,6 +7,7 @@
 import type { BotGuardClient } from 'bgutils-js/botguard';
 import type { IBotguardClientSideBgChallenge, WebPoSignalOutput } from 'bgutils-js/shared-types';
 import type { WebPoMinter } from 'bgutils-js/webpo';
+import { desktopApi, isTauriDesktop } from '@/desktop/tauriBridge';
 import { getBridge } from '@/extension/bridge';
 import { timed, trackLog } from '../trackLog';
 
@@ -18,11 +19,14 @@ const RENEW_MARGIN_MS = 10 * 60_000;
 const DEFAULT_TTL_MS = 60 * 60_000;
 const JNN_TIMEOUT_MS = 15_000;
 const MAX_CACHED_TOKENS = 256;
+const NATIVE_RETRY_COOLDOWN_MS = 60_000;
 
 class BotguardService {
   private client?: BotGuardClient;
   private challenge?: IBotguardClientSideBgChallenge;
   private minter?: WebPoMinter;
+  private nativeReady = false;
+  private nativeFailedUntil = 0;
   private expiresAt = 0;
   private generation = 0;
   private initializing: Promise<void> | null = null;
@@ -31,7 +35,7 @@ class BotguardService {
 
   /** Starts BotGuard if it isn't running or its integrity token is about to lapse. Safe to call often. */
   init(): Promise<void> {
-    if (this.minter && Date.now() < this.expiresAt - RENEW_MARGIN_MS) return Promise.resolve();
+    if ((this.minter || this.nativeReady) && Date.now() < this.expiresAt - RENEW_MARGIN_MS) return Promise.resolve();
     if (!this.initializing) {
       const gen = this.generation;
       const run = timed('BotGuard init', null, () => this.setup(gen)).finally(() => {
@@ -42,8 +46,7 @@ class BotguardService {
     return this.initializing;
   }
 
-  /** Forces the next mint to fetch a fresh integrity token and discard cached tokens. */
-  invalidate(): void {
+  private resetInPage(): void {
     this.generation += 1;
     this.expiresAt = 0;
     this.initializing = null;
@@ -51,8 +54,34 @@ class BotguardService {
     this.dispose();
   }
 
+  /** Forces the next mint to fetch a fresh integrity token and discard cached tokens. */
+  invalidate(): void {
+    this.nativeReady = false;
+    this.nativeFailedUntil = 0;
+    this.resetInPage();
+    if (isTauriDesktop()) {
+      void desktopApi.ytPoTokenInvalidate().catch(() => {});
+    }
+  }
+
   private async setup(gen: number): Promise<void> {
     this.dispose();
+    if (isTauriDesktop() && Date.now() >= this.nativeFailedUntil) {
+      try {
+        const ttlSec = await desktopApi.ytPoTokenWarm();
+        if (gen !== this.generation) return;
+        const effectiveTtl = typeof ttlSec === 'number' && ttlSec > 0 ? ttlSec : DEFAULT_TTL_MS / 1000;
+        this.nativeReady = true;
+        this.expiresAt = Date.now() + effectiveTtl * 1000;
+        this.tokens.clear();
+        trackLog.i(`BotGuard ready via youtube.com worker; integrity token valid for ${Math.round(effectiveTtl / 60)} min`);
+        return;
+      } catch (nativeError) {
+        this.nativeReady = false;
+        this.nativeFailedUntil = Date.now() + NATIVE_RETRY_COOLDOWN_MS;
+        trackLog.w(`Native youtube.com PoToken worker failed (${String(nativeError)}); falling back to in-page BotGuard`);
+      }
+    }
     const bridge = getBridge();
     if (!bridge) throw new Error('BotGuard needs the extension to request an integrity token');
     const [{ buildURL, GOOG_API_KEY }, { BotGuardClient, parseChallengeData }, { WebPoMinter }] = await Promise.all([
@@ -184,9 +213,35 @@ class BotguardService {
   async mint(contentBinding: string): Promise<string | undefined> {
     const known = this.tokens.get(contentBinding);
     if (known && Date.now() < this.expiresAt - RENEW_MARGIN_MS) return known;
+    if (isTauriDesktop() && Date.now() >= this.nativeFailedUntil) {
+      const gen = this.generation;
+      try {
+        const token = await desktopApi.ytPoTokenMint(contentBinding);
+        if (token && gen === this.generation) {
+          this.nativeReady = true;
+          if (this.expiresAt < Date.now() + RENEW_MARGIN_MS) {
+            this.expiresAt = Date.now() + DEFAULT_TTL_MS;
+          }
+          if (this.tokens.size >= MAX_CACHED_TOKENS) {
+            const oldest = this.tokens.keys().next().value;
+            if (oldest !== undefined) this.tokens.delete(oldest);
+          }
+          this.tokens.set(contentBinding, token);
+          trackLog.d('WebPO token minted via youtube.com worker', contentBinding);
+          return token;
+        }
+        if (token) return token;
+      } catch (nativeError) {
+        if (gen === this.generation) {
+          this.nativeReady = false;
+          this.nativeFailedUntil = Date.now() + NATIVE_RETRY_COOLDOWN_MS;
+        }
+        trackLog.w(`Native PoToken mint failed (${String(nativeError)}); falling back to in-page BotGuard`, contentBinding);
+      }
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        if (attempt > 0) this.invalidate();
+        if (attempt > 0) this.resetInPage();
         await this.init();
         if (!this.minter) throw new Error('BotGuard minter unavailable after init');
         const token = await this.minter.mintAsWebsafeString(contentBinding);

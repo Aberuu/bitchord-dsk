@@ -16,7 +16,13 @@ import {
 import { useEffect, useState, type DragEvent } from 'react';
 import { PillRangeSlider } from '@/components/PillRangeSlider';
 import { SubpageHeader } from '@/components/SubpageHeader';
-import { desktopApi, type AddonConfig, type BackupClientHealth } from '@/desktop/tauriBridge';
+import {
+  desktopApi,
+  isTauriDesktop,
+  type AddonConfig,
+  type BackupClientHealth,
+  type YtdlpStatus,
+} from '@/desktop/tauriBridge';
 import { usePlayer } from '@/state/player';
 import {
   addonHasLosslessCapability,
@@ -98,6 +104,31 @@ export default function SourcesPage() {
     busy: false,
     items: [],
   });
+  const [ytdlpState, setYtdlpState] = useState<{
+    loaded: boolean;
+    busy: boolean;
+    status: YtdlpStatus | null;
+    error?: string;
+  }>({
+    loaded: false,
+    busy: false,
+    status: null,
+  });
+
+  const handleInstallOrUpdateYtdlp = async () => {
+    setYtdlpState((prev) => ({ ...prev, busy: true, error: undefined }));
+    try {
+      const next = await desktopApi.sourcesYtdlpInstall();
+      setYtdlpState({ loaded: true, busy: false, status: next });
+    } catch (err) {
+      setYtdlpState((prev) => ({
+        ...prev,
+        loaded: true,
+        busy: false,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  };
 
   const handleProbeBackupClients = async () => {
     setBackupProbe({ busy: true, items: [] });
@@ -115,6 +146,12 @@ export default function SourcesPage() {
 
   useEffect(() => {
     void loadFromBackend().then(() => probeAllAddons());
+    if (isTauriDesktop()) {
+      void desktopApi
+        .sourcesYtdlpStatus()
+        .then((status) => setYtdlpState({ loaded: true, busy: false, status }))
+        .catch(() => setYtdlpState((prev) => ({ ...prev, loaded: true })));
+    }
   }, [loadFromBackend, probeAllAddons]);
 
   const anyLosslessEnabled = addons.some((a) => a.enabled && addonHasLosslessCapability(a));
@@ -378,7 +415,7 @@ export default function SourcesPage() {
                 Auto-fallback when YouTube Music is unavailable
               </span>
               <span className={settingsUi.rowDetail}>
-                Automatically switch playback and AutoPlay to SoundCloud, JioSaavn, or enabled addons when YouTube Music clients do not respond or refuse to play
+                Automatically switch playback and AutoPlay to yt-dlp, SoundCloud, JioSaavn, or enabled addons when YouTube Music clients do not respond or refuse to play
               </span>
             </span>
             <input
@@ -389,6 +426,39 @@ export default function SourcesPage() {
               onChange={(e) => void setBackupFallbackEnabled(e.currentTarget.checked)}
             />
           </label>
+          {isTauriDesktop() && (
+            <div className="relative flex min-h-[56px] items-center justify-between gap-3 px-4 py-3 hairline-[48px]">
+              <span className="flex min-w-0 flex-col pl-[40px]">
+                <span className="type-title-3 text-primary">yt-dlp fallback engine</span>
+                <span className={settingsUi.rowDetail}>
+                  {ytdlpState.error ? (
+                    <span className="text-red">{ytdlpState.error}</span>
+                  ) : !ytdlpState.loaded ? (
+                    'Checking status…'
+                  ) : ytdlpState.status?.installed ? (
+                    `Installed ${ytdlpState.status.version ?? ''}${ytdlpState.status.managed ? ' (managed)' : ' (PATH)'}`.trim()
+                  ) : (
+                    'Not installed · Auto-installs on fallback'
+                  )}
+                </span>
+              </span>
+              <button
+                type="button"
+                disabled={ytdlpState.busy}
+                onClick={() => void handleInstallOrUpdateYtdlp()}
+                className="inline-flex h-8 flex-none cursor-pointer items-center gap-1.5 rounded-full bg-quaternary px-3.5 type-callout font-medium text-primary transition-colors hover:bg-tracklist-hover disabled:opacity-60"
+              >
+                {ytdlpState.busy && <Loader2 size={13} className="animate-spin text-secondary" aria-hidden="true" />}
+                {ytdlpState.busy
+                  ? ytdlpState.status?.installed
+                    ? 'Updating…'
+                    : 'Installing…'
+                  : ytdlpState.status?.installed
+                    ? 'Update'
+                    : 'Install'}
+              </button>
+            </div>
+          )}
           <button
             type="button"
             disabled={backupProbe.busy}

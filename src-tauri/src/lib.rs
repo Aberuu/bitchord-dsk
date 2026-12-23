@@ -1,6 +1,7 @@
 mod auth_windows;
 mod commands;
 mod ota_assets;
+mod potoken_window;
 mod tray;
 pub mod updater;
 mod window_state;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub spotify: Arc<SpotifyService>,
     pub lyrics: Arc<LyricsProxy>,
     pub proxy: Arc<LoopbackProxy>,
+    pub potoken: Arc<potoken_window::PoTokenService>,
     pub sources: Arc<SourcesService>,
     pub discord: Arc<DiscordService>,
     pub scrobble: Arc<ScrobbleService>,
@@ -68,6 +70,7 @@ pub async fn shutdown_and_exit(app: &AppHandle) {
         state.discord.shutdown();
         state.vault.clear_ephemeral_auth();
         state.vault.clear_ephemeral_bitchord_account();
+        state.potoken.shutdown(app);
         state.playback.stop();
     }
     if let Some(pending) = updater::take_pending_install() {
@@ -245,6 +248,7 @@ pub fn run() {
                 spotify: Arc::clone(&spotify),
                 lyrics: Arc::clone(&lyrics),
                 proxy: Arc::new(proxy),
+                potoken: Arc::new(potoken_window::PoTokenService::new()),
                 sources: Arc::clone(&sources),
                 discord,
                 scrobble: Arc::clone(&scrobble),
@@ -405,6 +409,12 @@ pub fn run() {
             commands::sources_set_backup_fallback,
             commands::sources_related_backup,
             commands::sources_probe_backups,
+            commands::sources_ytdlp_status,
+            commands::sources_ytdlp_install,
+            commands::sources_resolve_ytdlp_video,
+            commands::yt_potoken_warm,
+            commands::yt_potoken_mint,
+            commands::yt_potoken_invalidate,
             commands::sources_set_tolerance,
             commands::sources_identify_addon,
             commands::sources_probe_addon,

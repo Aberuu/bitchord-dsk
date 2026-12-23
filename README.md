@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.81.3-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.81.3%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.82.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.82.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.81.3`
-> **BitChord Desktop v1.81.3 is now available for Windows!**
-> Fixes the **59-second audio cutoff** by prioritizing attested YouTube Music streams, isolating desktop BotGuard challenge headers with startup pre-warming, hardening chunk-safe SABR stream framing, eliminating failover ping-pong loops and dead silence, and improving direct-stream and Cast relay fallback.
+> ### 🎉 Release `v1.82.0`
+> **BitChord Desktop v1.82.0 is now available for Windows!**
+> Resolves **`Stream verification failed`** errors by running BotGuard verification inside an isolated hidden `youtube.com` worker with extended SABR token wait timing, and adds an auto-managed **`yt-dlp` fallback provider** with Install/Update controls in **Settings -> Sources**.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.81.3`)
+## 🚦 Release & Feature Status (`v1.82.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -66,7 +66,7 @@
 | **Listen Together & Mobile Sync** | 🟢 Ready | WebSocket party synchronization, clock drift compensation, and mobile playback/stats sync |
 | **Auto-Updater & Version Gate** | 🟢 Ready | Built-in update checker, banner, and version gate (`updater.rs`) |
 | **Cast (CastV2 & DLNA)** | 🟢 Ready | Device discovery, media relay, and CastModal playback controls |
-| **External & Backup Sources** | 🟢 Ready | `core-sources` integration for SoundCloud (HLS/MP3), JioSaavn, WebDAV, SMB, and lossless/Hi-Res addons (quality tiers, `AddonRuntimeCache`, DASH/HLS transport, bulk URL import, and queue-ahead prefetching) |
+| **External & Backup Sources** | 🟢 Ready | `core-sources` integration for auto-managed `yt-dlp` fallback, SoundCloud (HLS/MP3), JioSaavn, WebDAV, SMB, and lossless/Hi-Res addons (quality tiers, `AddonRuntimeCache`, DASH/HLS transport, bulk URL import, and queue-ahead prefetching) |
 | **System Tray Preferences**| 🟢 Ready | Configurable close-to-tray behavior and tray controls |
 | **Offline Downloads** | 🟢 Ready | Local audio caching & metadata tagging (`core-downloads`) with DASH/HLS manifest segment assembly and lossless addon downloads (`allowDownloads`) |
 
@@ -284,7 +284,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.81.3` (Current Release - `Z` Bump)
+### `v1.82.0` (Current Release - `A` Bump)
+- **Genuine `youtube.com` Stream Verification:** Runs BotGuard verification in an isolated hidden `youtube.com` worker window (with zero app IPC permissions) and gives SABR enough time to receive freshly minted tokens, eliminating `Stream verification failed` errors.
+- **Auto-Managed `yt-dlp` Fallback Provider:** Automatically resolves the exact track via `yt-dlp` (with automatic first-time binary download and silent background execution) whenever YouTube Music clients fail, before falling back to SoundCloud and JioSaavn.
+- **Sources Settings Controls:** Adds a `yt-dlp fallback engine` status row with one-click Install/Update and live health checks in **Settings -> Sources -> Backup music clients**.
+
+### `v1.81.3`
 - **Fixed 59-Second Audio Cutoff:** Prioritized attested YouTube Music streaming ahead of mobile/VR clients that YouTube caps at 60 seconds, pre-warmed BotGuard on desktop startup, stripped browser `Origin`/`Referer` headers from BotGuard challenge requests, added request timeouts, and retried cleanly when token refreshes collide.
 - **Lossless SABR Framing & Protection Detection:** Replaced incremental UMP stream reading so split packet headers across TCP chunks are never dropped, prevented trailing segments from overwriting active stream metadata, matched init vs media segments, and mapped attestation refusals (`SPS 2`) cleanly for immediate recovery.
 - **Seamless Failover Without Ping-Pong Loops or Dead Silence:** Stopped mid-stream recovery from resetting excluded clients, allowed recovery loads to retry pacing errors properly, failed fast on early load refusals before waiting 15 seconds, escalated stalled buffer walls proactively without restarting starvation counters, and limited BotGuard invalidation to WebPO clients with one immediate refresh retry.

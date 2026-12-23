@@ -2117,6 +2117,7 @@ export function handleCastTrackEnded(trackId: string): void {
 
 const FAST_SOURCE_RACE_MS = 2500;
 const DIRECT_SOURCE_WAIT_MS = 12_000;
+const BACKUP_SOURCE_WAIT_MS = 28_000;
 const BACKGROUND_SOURCE_LOOKUP_MS = 25_000;
 const MIN_REMAINING_FOR_UPGRADE_SEC = 20;
 const UPGRADE_MICRO_FADE_MS = 80;
@@ -2925,7 +2926,7 @@ async function startAt(
         (await resolveBackupPlaybackSource(entry.track, {
           ...baseResolveOpts,
           maxQueriesPerSource: 2,
-          timeoutMs: DIRECT_SOURCE_WAIT_MS,
+          timeoutMs: BACKUP_SOURCE_WAIT_MS,
         }));
       if (token !== loadToken) return;
       if (!resolvedBackup) {
@@ -3038,7 +3039,7 @@ async function startAt(
       const backup = await resolveBackupPlaybackSource(entry.track, {
         ...baseResolveOpts,
         maxQueriesPerSource: 2,
-        timeoutMs: DIRECT_SOURCE_WAIT_MS,
+        timeoutMs: BACKUP_SOURCE_WAIT_MS,
         excludeSourceIds: attemptedSourceIds,
       });
       if (token !== loadToken) return true;

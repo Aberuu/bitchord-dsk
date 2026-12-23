@@ -20,7 +20,7 @@ use core_playback::{
 };
 use core_sources::{
     AddonHealthStatus, AddonProbeResult, BackupClientHealth, RemoteTrackItem, ResolvedSourceStream,
-    SourceCandidateTrack, SourcesSnapshot, StreamQualityTier,
+    SourceCandidateTrack, SourcesSnapshot, StreamQualityTier, YtdlpStatus,
 };
 use core_stats::{
     save_file_bytes, BackupSummary, ListeningSampleInput, PeerDeviceSummary, PeerSyncResult,
@@ -1632,6 +1632,71 @@ pub async fn sources_probe_backups(
     state: State<'_, AppState>,
 ) -> Result<Vec<BackupClientHealth>, String> {
     Ok(state.sources.probe_backup_clients().await)
+}
+
+#[tauri::command]
+pub async fn sources_ytdlp_status(state: State<'_, AppState>) -> Result<YtdlpStatus, String> {
+    Ok(state.sources.ytdlp_status().await)
+}
+
+#[tauri::command]
+pub async fn sources_ytdlp_install(state: State<'_, AppState>) -> Result<YtdlpStatus, String> {
+    state.sources.ytdlp_install().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sources_resolve_ytdlp_video(
+    video_id: String,
+    state: State<'_, AppState>,
+) -> Result<RegisteredSourceStreamPayload, String> {
+    let stream = state
+        .sources
+        .resolve_ytdlp_video(&video_id, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    let content_type_hint = stream.mime_type.clone().or_else(|| match stream.transport.as_deref() {
+        Some("dash") => Some("application/dash+xml".to_string()),
+        Some("hls") => Some("application/vnd.apple.mpegurl".to_string()),
+        _ => None,
+    });
+    let proxy_key = stable_proxy_key("src", &format!("{}:{}:{}", stream.source_id, stream.track_id, stream.url));
+    let proxy_url = state.proxy.register_http_target(
+        proxy_key.clone(),
+        stream.url.clone(),
+        stream.headers.clone(),
+        content_type_hint,
+    );
+    Ok(RegisteredSourceStreamPayload {
+        proxy_url,
+        proxy_key,
+        stream,
+    })
+}
+
+#[tauri::command]
+pub async fn yt_potoken_warm(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<u64, String> {
+    state.potoken.warm(&app).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn yt_potoken_mint(
+    content_binding: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state
+        .potoken
+        .mint(&app, &content_binding)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn yt_potoken_invalidate(app: AppHandle, state: State<'_, AppState>) {
+    state.potoken.invalidate(&app);
 }
 
 #[tauri::command]
