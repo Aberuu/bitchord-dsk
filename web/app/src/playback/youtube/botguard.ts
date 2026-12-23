@@ -43,6 +43,8 @@ class BotguardService {
 
   private async setup(): Promise<void> {
     this.dispose();
+    const bridge = getBridge();
+    if (!bridge) throw new Error('BotGuard needs the extension to request an integrity token');
     const [{ buildURL, GOOG_API_KEY }, { BotGuardClient, parseChallengeData }, { WebPoMinter }] = await Promise.all([
       import('bgutils-js/utils'),
       import('bgutils-js/botguard'),
@@ -67,8 +69,6 @@ class BotguardService {
       rawChallenge = (await challengeResponse.json()) as Record<string, unknown>;
     } catch (directError) {
       // Fallback via bridge when WebView2 cannot reach api/jnn directly.
-      const bridge = getBridge();
-      if (!bridge) throw directError;
       trackLog.w(`BotGuard Create direct fetch failed (${String(directError)}); trying bridge`);
       const bridged = await bridge.call('yt.fetch', {
         url: createUrl,
@@ -101,8 +101,6 @@ class BotguardService {
 
     const webPoSignalOutput: WebPoSignalOutput = [];
     const botguardResponse = await this.client.snapshot({ webPoSignalOutput });
-    const bridge = getBridge();
-    if (!bridge) throw new Error('BotGuard needs the extension to request an integrity token');
     const integrityResponse = await bridge.call('yt.fetch', {
       url: buildURL('GenerateIT', true),
       method: 'POST',

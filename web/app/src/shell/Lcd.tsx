@@ -166,14 +166,24 @@ export function Lcd() {
           <span className={titleClass}>{status === 'loading' ? 'Loading…' : ''}</span>
         )}
         {status === 'error' ? (
-          <span
-            role="status"
-            aria-live="polite"
-            title={error ?? undefined}
-            className="select-none truncate type-callout-medium text-key"
-          >
-            {error}
-          </span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              role="status"
+              aria-live="polite"
+              title={error ?? undefined}
+              className="min-w-0 flex-1 select-none truncate type-callout-medium text-key"
+            >
+              {error}
+            </span>
+            <button
+              type="button"
+              aria-label="Retry playback"
+              onClick={() => usePlayer.getState().togglePlay()}
+              className="flex-none cursor-pointer rounded-[5px] px-1.5 py-0.5 text-[11px] font-semibold text-primary transition-colors hover:bg-quaternary active:scale-[0.97] active:bg-tertiary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-key"
+            >
+              Retry
+            </button>
+          </div>
         ) : (
           <span className="truncate type-callout-medium text-secondary">
             {artist ? <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} /> : status === 'loading' ? 'Loading…' : ''}

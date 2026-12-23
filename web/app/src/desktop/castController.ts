@@ -1,4 +1,5 @@
 import { useCast, getCastPlayhead } from '@/desktop/castStore';
+import { resolveBackupPlaybackSource } from '@/playback/sourceResolver';
 import { resolveDirectAudioStream } from '@/playback/youtube/directStream';
 import {
   getPlayhead,
@@ -12,6 +13,7 @@ import { desktopApi, isTauriDesktop, type CastDevice } from './tauriBridge';
 async function resolveCastMediaForTrack(
   trackId: string,
   durationSecHint: number,
+  trackMeta?: { title: string; artist: string; album: string | null },
 ): Promise<{
   streamUrl: string | null;
   mimeType: string;
@@ -26,12 +28,46 @@ async function resolveCastMediaForTrack(
     return { streamUrl: null, mimeType: 'audio/mp4', durationSec: durationSecHint };
   }
 
-  const stream = await resolveDirectAudioStream(trackId);
-  return {
-    streamUrl: stream.url,
-    mimeType: stream.mimeType,
-    durationSec: durationSecHint > 0 ? durationSecHint : stream.durationSec,
-  };
+  try {
+    const stream = await resolveDirectAudioStream(trackId);
+    return {
+      streamUrl: stream.url,
+      mimeType: stream.mimeType,
+      durationSec: durationSecHint > 0 ? durationSecHint : stream.durationSec,
+    };
+  } catch (ytErr) {
+    if (!trackMeta) throw ytErr;
+    const backup = await resolveBackupPlaybackSource(
+      {
+        videoId: trackId,
+        title: trackMeta.title,
+        artists: trackMeta.artist
+          .split(',')
+          .map((name) => name.trim())
+          .filter(Boolean)
+          .map((name) => ({ id: null, name })),
+        album: trackMeta.album ? { id: null, name: trackMeta.album } : null,
+        durationSec: durationSecHint > 0 ? durationSecHint : null,
+        thumbnail: null,
+        explicit: false,
+        index: null,
+        plays: null,
+      },
+      {
+        streamingQuality: 'normal',
+        outputMode: 'shared',
+        activeDevice: null,
+        maxQueriesPerSource: 2,
+        timeoutMs: 12_000,
+      },
+    ).catch(() => null);
+    if (!backup) throw ytErr;
+    return {
+      streamUrl: backup.payload.stream.url,
+      mimeType: backup.payload.stream.mimeType ?? 'audio/mp4',
+      durationSec: durationSecHint > 0 ? durationSecHint : backup.candidate.durationSec ?? 0,
+    };
+  }
 }
 
 async function loadTrackOnActiveReceiver(
@@ -47,7 +83,11 @@ async function loadTrackOnActiveReceiver(
     autoplay: boolean;
   },
 ) {
-  const source = await resolveCastMediaForTrack(opts.trackId, opts.durationSec);
+  const source = await resolveCastMediaForTrack(opts.trackId, opts.durationSec, {
+    title: opts.title,
+    artist: opts.artist,
+    album: opts.album,
+  });
   const nextState = await desktopApi.castLoadMedia({
     device,
     trackId: opts.trackId,

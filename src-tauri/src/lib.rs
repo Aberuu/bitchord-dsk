@@ -104,6 +104,9 @@ pub fn run() {
 
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .pool_idle_timeout(std::time::Duration::from_secs(45))
         .build()
         .expect("build reqwest client");
 

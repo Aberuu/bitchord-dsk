@@ -136,7 +136,7 @@ function clientOrder(): readonly PlayerClientName[] {
  * way (WEB_REMIX with cookies, InnerTubeX). VISIONOS follows in case the
  * session is honoured there too.
  */
-const SIGNED_ORDER: readonly PlayerClientName[] = ['YTMUSIC', 'WEB', 'MWEB', 'VISIONOS'];
+const SIGNED_ORDER: readonly PlayerClientName[] = ['YTMUSIC', 'VISIONOS', 'WEB', 'MWEB'];
 
 export function clientsFor(videoId: string, signed = false): PlayerClientName[] {
   const entries = excluded.get(keyOf(videoId, signed));

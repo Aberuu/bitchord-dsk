@@ -261,6 +261,8 @@ async function create(
   const initWith = (persistentCache: boolean) =>
     Innertube.create({
       cache: new UniversalCache(persistentCache),
+      // Fetch fresh /sw.js_data so clientVersion and visitorData never go stale across launches.
+      enable_session_cache: false,
       fetch,
       retrieve_player: retrievePlayer,
     });

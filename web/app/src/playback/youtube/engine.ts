@@ -71,6 +71,9 @@ export class SupersededError extends Error {
 /** How long to wait before re-asking after the server sent no media (its backoffs measured 0-2s). */
 const RETRY_STREAMING_SECONDS = 2;
 
+/** Upper bound for waiting on BotGuard before falling back to cold-start on WebPO SABR clients. */
+const WEBPO_FIRST_REQUEST_TIMEOUT_MS = 1_200;
+
 /** Waiting longer than this for the first audio means the client's stream isn't going to start. */
 const FIRST_AUDIO_TIMEOUT_MS = 15_000;
 /** Remember tracks whose direct URLs returned 401/403 so recovery uses SABR instead. */
@@ -96,6 +99,7 @@ export class YouTubeEngine {
   private loading = false;
   private recovering = false;
   private recoveryState: { videoId: string; count: number } = { videoId: '', count: 0 };
+  private consecutiveUmpErrors: { videoId: string; count: number } = { videoId: '', count: 0 };
   private directRefused = new Map<string, number>();
   private current: { videoId: string; client: PlayerClientName; signed: boolean; mode: 'direct' | 'SABR' } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
@@ -120,6 +124,12 @@ export class YouTubeEngine {
     // otherwise, which is Safari: unsupported, but it must not crash.
     const opus = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/webm; codecs="opus"');
     this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
+    // Clear consecutive empty/aborted UMP error tracking once playback actually advances.
+    this.audio.addEventListener('timeupdate', () => {
+      if (this.current && this.consecutiveUmpErrors.videoId === this.current.videoId && this.consecutiveUmpErrors.count > 0) {
+        this.consecutiveUmpErrors = { videoId: '', count: 0 };
+      }
+    });
   }
 
   private async ensurePlayer(): Promise<shaka.Player> {
@@ -143,14 +153,21 @@ export class YouTubeEngine {
       // the body built at 0.4s). With no Shaka-level retries, the failure
       // callback restarts streaming instead, which builds a fresh request.
       streaming: {
-        bufferingGoal: 120,
+        bufferingGoal: 30,
         rebufferingGoal: 0.01,
         bufferBehind: 300,
         retryParameters: { maxAttempts: 1, baseDelay: 1000, backoffFactor: 1, fuzzFactor: 0.5, timeout: 30_000 },
-        // A refusal is handled by moving to the next client (onShakaError);
-        // retrying it would only collect more 403s.
+        // Refusals and repeated starved empty UMP failures escalate immediately to client failover.
         failureCallback: (error: shaka.util.Error) => {
-          if (!isRefusal(error)) player.retryStreaming(RETRY_STREAMING_SECONDS);
+          if (isRefusal(error)) return;
+          if (
+            isEmptyOrAbortedUmpError(error) &&
+            bufferedAheadSec(this.audio) < 2 &&
+            this.consecutiveUmpErrors.count >= 3
+          ) {
+            return;
+          }
+          player.retryStreaming(RETRY_STREAMING_SECONDS);
         },
       },
     });
@@ -186,9 +203,10 @@ export class YouTubeEngine {
    * actually flowing; rejects with [UnplayableError] for a settled "no",
    * [SupersededError] if another load replaced this one.
    */
-  async load(videoId: string, { startSec = 0, autoplay = true, preferSabr = false } = {}): Promise<LoadedTrack> {
+  async load(videoId: string, { startSec = 0, autoplay = true, preferSabr = true } = {}): Promise<LoadedTrack> {
     const generation = ++this.generation;
     this.loading = true;
+    this.consecutiveUmpErrors = { videoId: '', count: 0 };
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
@@ -241,6 +259,7 @@ export class YouTubeEngine {
         try {
           const useSabr = preferSabr || this.shouldPreferSabr(videoId);
           const track = await this.startStream(player, resolved, startSec, autoplay, generation, useSabr);
+          this.consecutiveUmpErrors = { videoId: '', count: 0 };
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -287,7 +306,7 @@ export class YouTubeEngine {
     startSec: number,
     autoplay: boolean,
     generation: number,
-    preferSabr = false,
+    preferSabr = true,
   ): Promise<LoadedTrack> {
     const { videoId, client, info, signed } = resolved;
     const hasDirect = hasDirectAudio(info);
@@ -309,9 +328,10 @@ export class YouTubeEngine {
     }
 
     const loadMode = async (direct: boolean): Promise<LoadedTrack> => {
-      await player.unload();
-      this.adapter?.dispose();
+      const prevAdapter = this.adapter;
       this.adapter = null;
+      prevAdapter?.dispose();
+      await player.unload();
       this.direct = null;
       const mode: 'direct' | 'SABR' = direct ? 'direct' : 'SABR';
       this.current = { videoId, client, signed, mode };
@@ -327,7 +347,7 @@ export class YouTubeEngine {
       this.checkCurrent(generation);
       const selected = this.selectAudio(player);
       const format = `${selected.label} ${mode}`;
-      if (direct) this.direct = resolved;
+      if (direct || hasDirectVideo(info)) this.direct = resolved;
 
       if (autoplay) {
         await this.audio.play().catch((error: unknown) => {
@@ -365,6 +385,11 @@ export class YouTubeEngine {
         trackLog.w(`${client} direct stream refused (${describe(error)}); retrying with SABR`, videoId);
         this.checkCurrent(generation);
         return await loadMode(false);
+      }
+      if (!useDirect && hasDirect && !this.shouldPreferSabr(videoId)) {
+        trackLog.w(`${client} SABR failed (${describe(error)}); retrying direct`, videoId);
+        this.checkCurrent(generation);
+        return await loadMode(true);
       }
       throw error;
     }
@@ -452,41 +477,45 @@ export class YouTubeEngine {
   /** The SABR session: googlevideo's adapter in front of Shaka (Kira, googlevideo's example). */
   private async sabrManifest(player: shaka.Player, { videoId, client, info, yt }: ResolvedPlayer): Promise<string> {
     const streaming = info.streaming_data!;
-    const sessionClient = yt.session.context.client;
-    // Kira and googlevideo's example describe the session's own client here.
     const adapter = new SabrStreamingAdapter({
       playerAdapter: new ShakaPlayerAdapter(),
-      clientInfo: {
-        osName: sessionClient.osName,
-        osVersion: sessionClient.osVersion,
-        clientName: parseInt(Constants.CLIENT_NAME_IDS[sessionClient.clientName as keyof typeof Constants.CLIENT_NAME_IDS]),
-        clientVersion: sessionClient.clientVersion,
-      },
+      clientInfo: sabrClientInfo(client, yt),
     });
 
-    // The GVS token is bound to the videoId. A cold-start token answers at
-    // once and the real one is minted in the background, so a VOD never
-    // waits on BotGuard (Kira).
-    const coldStart = await botguard.coldStartToken(videoId).catch(() => '');
-    let webPoToken: string | undefined;
-    let minting = false;
-    adapter.onMintPoToken(async () => {
-      if (!webPoToken && !minting) {
-        minting = true;
-        void botguard
+    // VISIONOS SABR also requires WebPO attestation past ~60s; native Android/VR/iOS clients do not.
+    if (sabrUsesWebPo(client)) {
+      const coldStart = await botguard.coldStartToken(videoId).catch(() => '');
+      let webPoToken: string | undefined;
+      let mintPromise: Promise<string | undefined> | null = null;
+      const startMint = () => {
+        if (webPoToken || mintPromise) return mintPromise;
+        mintPromise = botguard
           .mint(videoId)
           .then((token) => {
-            webPoToken = token;
+            if (token) webPoToken = token;
+            return token;
           })
           .catch((error: unknown) => {
             trackLog.w(`WebPO mint failed for ${client} SABR stream: ${String(error)}`, videoId);
+            return undefined;
           })
           .finally(() => {
-            minting = false;
+            mintPromise = null;
           });
-      }
-      return webPoToken ?? coldStart;
-    });
+        return mintPromise;
+      };
+
+      adapter.onMintPoToken(async () => {
+        if (webPoToken) return webPoToken;
+        const minting = startMint();
+        if (!minting) return coldStart;
+        const raced = await Promise.race([
+          minting,
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), WEBPO_FIRST_REQUEST_TIMEOUT_MS)),
+        ]);
+        return raced ?? webPoToken ?? coldStart;
+      });
+    }
 
     adapter.onReloadPlayerResponse(async (reloadContext) => {
       trackLog.d(`SABR asked for a fresh player response (${client})`, videoId);
@@ -566,12 +595,29 @@ export class YouTubeEngine {
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
     const critical = error.severity === shaka.util.Error.Severity.CRITICAL;
-    if (!critical && !isRefusal(error)) {
+    // Check empty/aborted UMP before critical because Shaka promotes RECOVERABLE 1002 under maxAttempts: 1.
+    let escalatedEmptyUmp = false;
+    if (current && !this.loading && isEmptyOrAbortedUmpError(error)) {
+      if (bufferedAheadSec(this.audio) >= 2) {
+        trackLog.d(`${line} (pacing while buffered ahead)`, current.videoId);
+        return;
+      }
+      if (this.consecutiveUmpErrors.videoId !== current.videoId) {
+        this.consecutiveUmpErrors = { videoId: current.videoId, count: 0 };
+      }
+      this.consecutiveUmpErrors.count += 1;
+      if (this.consecutiveUmpErrors.count >= 3) {
+        escalatedEmptyUmp = true;
+      } else {
+        trackLog.w(`${line} (retrying before failover: ${this.consecutiveUmpErrors.count}/3)`, current.videoId);
+        return;
+      }
+    } else if (!critical && !isRefusal(error)) {
       trackLog.d(line, current?.videoId ?? null);
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current || (!critical && !isRefusal(error))) return;
+    if (this.loading || !current || (!critical && !isRefusal(error) && !escalatedEmptyUmp)) return;
 
     // Reset recovery counter when switching tracks; stop instead of infinite retries on the same track.
     if (this.recoveryState.videoId !== current.videoId) {
@@ -587,16 +633,22 @@ export class YouTubeEngine {
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
     this.recovering = true;
+    this.consecutiveUmpErrors = { videoId: '', count: 0 };
     const switchToSabr = current.mode === 'direct' && isRefusal(error);
     if (switchToSabr) {
       this.markDirectRefused(current.videoId);
       trackLog.w(`${current.client} direct refused mid-stream; switching track to SABR`, current.videoId);
     } else {
-      excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+      excludeClient(
+        current.videoId,
+        current.client,
+        escalatedEmptyUmp ? 'repeated empty/aborted UMP response' : `stream error ${error.code}`,
+        current.signed,
+      );
     }
     const resumeAt = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
     const wasPlaying = !this.audio.paused || this.shouldResumeOnRecover();
-    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying, preferSabr: switchToSabr })
+    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying, preferSabr: true })
       .then((track) => {
         this.recovering = false;
         this.onRecovered(track);
@@ -612,11 +664,13 @@ export class YouTubeEngine {
   async stop(): Promise<void> {
     this.generation++;
     this.recovering = false;
+    this.consecutiveUmpErrors = { videoId: '', count: 0 };
     this.current = null;
     this.direct = null;
-    await this.player?.unload();
-    this.adapter?.dispose();
+    const prevAdapter = this.adapter;
     this.adapter = null;
+    prevAdapter?.dispose();
+    await this.player?.unload();
   }
 }
 
@@ -630,9 +684,94 @@ function codecName(codec: string | null): string | null {
   return codec.toUpperCase();
 }
 
+/** Matches SABR streamerContext clientInfo to the player client that minted the URL. */
+export function sabrClientInfo(client: PlayerClientName, yt: Innertube) {
+  const sessionClient = yt.session.context.client;
+  switch (client) {
+    case 'VISIONOS':
+      return {
+        clientName: parseInt(Constants.CLIENT_NAME_IDS.VISIONOS),
+        clientVersion: Constants.CLIENTS.VISIONOS.VERSION,
+        osName: Constants.CLIENTS.VISIONOS.OS_NAME,
+        osVersion: Constants.CLIENTS.VISIONOS.OS_VERSION,
+      };
+    case 'ANDROID_VR':
+      return {
+        clientName: parseInt(Constants.CLIENT_NAME_IDS.ANDROID_VR),
+        clientVersion: Constants.CLIENTS.ANDROID_VR.VERSION,
+        osName: 'Android',
+        osVersion: '12L',
+      };
+    case 'IOS':
+      return {
+        clientName: parseInt(Constants.CLIENT_NAME_IDS.iOS),
+        clientVersion: Constants.CLIENTS.IOS.VERSION,
+        osName: Constants.CLIENTS.IOS.OS_NAME,
+        osVersion: Constants.CLIENTS.IOS.OS_VERSION,
+      };
+    case 'ANDROID':
+      return {
+        clientName: parseInt(Constants.CLIENT_NAME_IDS.ANDROID),
+        clientVersion: Constants.CLIENTS.ANDROID.VERSION,
+        osName: 'Android',
+        osVersion: '16',
+      };
+    case 'YTMUSIC':
+      return {
+        clientName: parseInt(Constants.CLIENT_NAME_IDS.WEB_REMIX),
+        clientVersion: Constants.CLIENTS.YTMUSIC.VERSION,
+        osName: sessionClient.osName,
+        osVersion: sessionClient.osVersion,
+      };
+    case 'MWEB':
+      return {
+        clientName: parseInt(Constants.CLIENT_NAME_IDS.MWEB),
+        clientVersion: Constants.CLIENTS.MWEB.VERSION,
+        osName: sessionClient.osName,
+        osVersion: sessionClient.osVersion,
+      };
+    case 'WEB':
+    default:
+      return {
+        clientName: parseInt(Constants.CLIENT_NAME_IDS.WEB),
+        clientVersion: sessionClient.clientVersion,
+        osName: sessionClient.osName,
+        osVersion: sessionClient.osVersion,
+      };
+  }
+}
+
 /** Whether the response carries audio URLs to fetch directly (VISIONOS does; the web clients only offer SABR). */
 function hasDirectAudio(info: YT.VideoInfo): boolean {
   return !!info.streaming_data?.adaptive_formats.some((f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher));
+}
+
+function hasDirectVideo(info: YT.VideoInfo): boolean {
+  return !!info.streaming_data?.adaptive_formats.some((f) => f.has_video && !f.has_audio && (f.url || f.signature_cipher || f.cipher));
+}
+
+function sabrUsesWebPo(client: PlayerClientName): boolean {
+  return client === 'VISIONOS' || usesWebPo(client);
+}
+
+function bufferedAheadSec(audio: HTMLAudioElement): number {
+  const now = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  for (let i = 0; i < audio.buffered.length; i++) {
+    const start = audio.buffered.start(i);
+    const end = audio.buffered.end(i);
+    if (now >= start - 0.1 && now <= end) {
+      return Math.max(0, end - now);
+    }
+  }
+  return 0;
+}
+
+function isEmptyOrAbortedUmpError(error: shaka.util.Error): boolean {
+  return (
+    error.code === shaka.util.Error.Code.HTTP_ERROR &&
+    (error.data?.[0] === 'Empty response with no redirect information' ||
+      error.data?.[0] === 'UMP stream processing was aborted but did not produce a result.')
+  );
 }
 
 /** googlevideo saying no to this client, as opposed to pacing or a network blip. */

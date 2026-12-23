@@ -80,5 +80,15 @@ describe('Lcd error presentation', () => {
     expect(statusEl?.className).toContain('text-key');
     expect(statusEl?.className).not.toContain('bg-key');
     expect(statusEl?.className).not.toContain('bg-red');
+
+    const retrySpy = vi.spyOn(usePlayer.getState(), 'togglePlay').mockImplementation(() => {});
+    const retryBtn = host.querySelector('button[aria-label="Retry playback"]') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn?.textContent).toBe('Retry');
+    await act(async () => {
+      retryBtn?.click();
+    });
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+    retrySpy.mockRestore();
   });
 });

@@ -302,9 +302,7 @@ impl LibraryStore {
                 }
             }
             _ if is_youtube_googlevideo => {
-                let is_visionos = parsed
-                    .query_pairs()
-                    .any(|(k, v)| k == "c" && v.eq_ignore_ascii_case("VISIONOS"));
+                let extra_headers = youtube_download_headers(&parsed);
 
                 let mut buf = Vec::new();
                 let mut at: u64 = 0;
@@ -321,10 +319,8 @@ impl LibraryStore {
                         .append_pair("range", &format!("{at}-{end}"));
 
                     let mut http_req = self.http.get(chunk_url);
-                    if !is_visionos {
-                        http_req = http_req
-                            .header("Origin", "https://www.youtube.com")
-                            .header("Referer", "https://www.youtube.com/");
+                    for (k, v) in &extra_headers {
+                        http_req = http_req.header(*k, *v);
                     }
                     let resp = http_req.send().await.context("download chunk request")?;
                     if !resp.status().is_success() {
@@ -768,9 +764,63 @@ fn ext_for_mime_or_url(mime: &str, url: &Url) -> &'static str {
     }
 }
 
+fn youtube_download_headers(parsed: &Url) -> Vec<(&'static str, &'static str)> {
+    let client_tag = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "c")
+        .map(|(_, v)| v.to_ascii_uppercase());
+    match client_tag.as_deref() {
+        Some("VISIONOS") => vec![(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        )],
+        Some("IOS") => vec![(
+            "User-Agent",
+            "com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)",
+        )],
+        Some("ANDROID_VR") => vec![(
+            "User-Agent",
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        )],
+        Some("ANDROID") => vec![(
+            "User-Agent",
+            "com.google.android.youtube/21.03.36(Linux; U; Android 16; en_US; SM-S908E Build/TP1A.220624.014) gzip",
+        )],
+        Some("WEB_REMIX") => vec![
+            ("Origin", "https://music.youtube.com"),
+            ("Referer", "https://music.youtube.com/"),
+        ],
+        _ => vec![
+            ("Origin", "https://www.youtube.com"),
+            ("Referer", "https://www.youtube.com/"),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_download_headers_match_client_tag() {
+        let visionos = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=VISIONOS").unwrap();
+        let vh = youtube_download_headers(&visionos);
+        assert!(vh.iter().any(|(k, v)| *k == "User-Agent" && v.contains("Safari/605.1.15")));
+        assert!(!vh.iter().any(|(k, _)| *k == "Origin"));
+
+        let vr = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID_VR").unwrap();
+        let vrh = youtube_download_headers(&vr);
+        assert!(vrh.iter().any(|(k, v)| *k == "User-Agent" && v.contains("1.65.10")));
+        assert!(!vrh.iter().any(|(k, _)| *k == "Origin"));
+
+        let remix = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX").unwrap();
+        let rh = youtube_download_headers(&remix);
+        assert!(rh.iter().any(|(k, v)| *k == "Origin" && *v == "https://music.youtube.com"));
+
+        let web = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=WEB").unwrap();
+        let wh = youtube_download_headers(&web);
+        assert!(wh.iter().any(|(k, v)| *k == "Origin" && *v == "https://www.youtube.com"));
+    }
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::get;
     use axum::Router;

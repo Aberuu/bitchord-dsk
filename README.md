@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.81.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.81.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.81.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.81.1%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.81.0`
-> **BitChord Desktop v1.81.0 is now available for Windows!**
-> Introduces **In-App Partial Web Updates (`OverlayAssets` Web OTA, ~2.99 MB)** that apply UI/JS/CSS updates without closing or reinstalling the app, **decoupled Download vs Apply** (`Restart & Install Now` / `Install on Exit` for major and native updates), automatic **boot rollback protection**, and a wider **Liquid Glass volume bar** in Full Screen Player.
+> ### 🎉 Release `v1.81.1`
+> **BitChord Desktop v1.81.1 is now available for Windows!**
+> Fixes **`Empty stream response`** and mid-track cutoffs with fresh YouTube session refresh and SABR-first playback, enables reliable desktop **BotGuard** startup, adds **backup source fallback** for downloads and Cast, and introduces a quick **`Retry`** button in the player bar LCD.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.81.0`)
+## 🚦 Release & Feature Status (`v1.81.1`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -284,7 +284,13 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.81.0` (Current Release - `A` Bump)
+### `v1.81.1` (Current Release - `Z` Bump)
+- **Smooth YouTube SABR Streaming & Fresh Session Refresh:** Disabled stale `youtubei.js` session caching while keeping the player script cached, restored the `/sw.js_data` referer header, resolved loopback proxy URIs inside the Shaka response filter, isolated dual-deck scheme routing, added `reloadPlaybackContext` handling, and switched recovery to SABR-first with starvation-aware empty UMP pacing protection so playback and seeking past 60s no longer stop with `Empty stream response` or `HTTP 403`.
+- **Reliable Desktop BotGuard & Fast Track Switching:** Returned the Tauri bridge immediately before extension detection resolves, checked bridge availability before initializing the BotGuard VM, restored WebPO attestation for `VISIONOS` SABR, and aborted pending interceptors immediately on adapter disposal so stopping or switching tracks completes in milliseconds.
+- **Hardened Networking, Download & Cast Fallback:** Synced non-web client User-Agent headers, omitted `content-length` on compressed upstream responses, added `reqwest` connect/keepalive/idle timeouts, matched download headers per YouTube client tag, and added automatic backup source fallback for downloads and Cast.
+- **Player Bar Error Recovery:** Added a native `Retry` button directly next to playback error text in the LCD with distinct hover, active, and focus-visible states.
+
+### `v1.81.0`
 - **Two-Path In-App Updater (`ota_assets.rs`, `updater.rs`, `commands.rs`, `UpdateBannerAndGate.tsx`):** Added `OverlayAssets` over `tauri::Context::assets` (preserving `http://tauri.localhost` origin, `localStorage`, and `IndexedDB`) with deterministic `BITCHORD_NATIVE_HASH` gating, SHA-256 verification, zip-slip protection, and boot auto-rollback. Minor/patch web-only releases now download a small `~2.99 MB` `bitchord-web-<version>.zip` inside the app (excluding heavy `.onnx`/`.wasm` binaries) and prompt `Reload UI Now` / `Later`.
 - **No Auto-Exit After Download (`UpdateBannerAndGate.tsx`, `lib.rs`):** Decoupled downloading from restarting for major and native updates, offering `Restart & Install Now` and `Install on Exit` (silent `-NoRelaunch` apply on natural exit).
 - **Liquid Glass Volume Bar (`FullScreenPlayer.tsx`):** Redesigned the full-screen volume bar into a wider `10px` layered Liquid Glass capsule with a `18px` frosted glass thumb, distinct from the flat `6px` song scrubber, while preserving native range keyboard/screen-reader accessibility, mouse-wheel volume, and Bit-Perfect lock behavior.

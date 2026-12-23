@@ -176,6 +176,11 @@ pub fn rewrite_request_headers(target: &Url, headers: &mut HeaderMap) {
         set_impersonation(headers, "https://music.youtube.com", true);
     } else if host == "www.youtube.com" && path.starts_with("/youtubei/") {
         set_impersonation(headers, "https://www.youtube.com", true);
+    } else if host == "www.youtube.com" && path == "/sw.js_data" {
+        headers.insert(
+            "referer",
+            HeaderValue::from_static("https://www.youtube.com/sw.js"),
+        );
     } else if host == "googlevideo.com" || host.ends_with(".googlevideo.com") {
         // Non-web YouTube app clients (VISIONOS, IOS, ANDROID_VR, ANDROID) fail with 403 if browser Origin/Referer or WebView hints leak.
         let client_tag = target
@@ -185,26 +190,30 @@ pub fn rewrite_request_headers(target: &Url, headers: &mut HeaderMap) {
         match client_tag.as_deref() {
             Some("VISIONOS") => {
                 strip_browser_fingerprint_headers(headers);
+                headers.insert(
+                    "user-agent",
+                    HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"),
+                );
             }
             Some("IOS") => {
                 strip_browser_fingerprint_headers(headers);
                 headers.insert(
                     "user-agent",
-                    HeaderValue::from_static("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"),
+                    HeaderValue::from_static("com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)"),
                 );
             }
             Some("ANDROID_VR") => {
                 strip_browser_fingerprint_headers(headers);
                 headers.insert(
                     "user-agent",
-                    HeaderValue::from_static("com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+                    HeaderValue::from_static("com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
                 );
             }
             Some("ANDROID") => {
                 strip_browser_fingerprint_headers(headers);
                 headers.insert(
                     "user-agent",
-                    HeaderValue::from_static("com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"),
+                    HeaderValue::from_static("com.google.android.youtube/21.03.36(Linux; U; Android 16; en_US; SM-S908E Build/TP1A.220624.014) gzip"),
                 );
             }
             Some("WEB_REMIX") => {
@@ -381,18 +390,21 @@ async fn handle_proxy(
             status.as_u16()
         );
     }
+    let upstream_compressed = upstream.headers().contains_key("content-encoding");
     let mut out_headers = HeaderMap::new();
     for (k, v) in upstream.headers() {
         let lower = k.as_str().to_lowercase();
-        if matches!(
-            lower.as_str(),
-            "transfer-encoding"
-                | "connection"
-                | "content-encoding"
-                | "access-control-allow-origin"
-                | "access-control-expose-headers"
-                | "access-control-allow-credentials"
-        ) {
+        if (upstream_compressed && lower == "content-length")
+            || matches!(
+                lower.as_str(),
+                "transfer-encoding"
+                    | "connection"
+                    | "content-encoding"
+                    | "access-control-allow-origin"
+                    | "access-control-expose-headers"
+                    | "access-control-allow-credentials"
+            )
+        {
             continue;
         }
         if let (Ok(name), Ok(val)) = (
@@ -466,18 +478,21 @@ async fn handle_remote_http(
     };
 
     let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+    let upstream_compressed = upstream.headers().contains_key("content-encoding");
     let mut out_headers = HeaderMap::new();
     for (k, v) in upstream.headers() {
         let lower = k.as_str().to_lowercase();
-        if matches!(
-            lower.as_str(),
-            "transfer-encoding"
-                | "connection"
-                | "content-encoding"
-                | "access-control-allow-origin"
-                | "access-control-expose-headers"
-                | "access-control-allow-credentials"
-        ) {
+        if (upstream_compressed && lower == "content-length")
+            || matches!(
+                lower.as_str(),
+                "transfer-encoding"
+                    | "connection"
+                    | "content-encoding"
+                    | "access-control-allow-origin"
+                    | "access-control-expose-headers"
+                    | "access-control-allow-credentials"
+            )
+        {
             continue;
         }
         if let (Ok(name), Ok(val)) = (
@@ -747,6 +762,8 @@ mod tests {
         ] {
             assert!(headers.get(name).is_none(), "expected header stripped: {name}");
         }
+        let ua = headers.get("user-agent").unwrap().to_str().unwrap();
+        assert!(ua.contains("Version/26.0 Safari/605.1.15"), "unexpected VISIONOS UA: {ua}");
     }
 
     #[test]
@@ -868,6 +885,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proxy_omits_content_length_when_upstream_is_compressed() {
+        let mock = Router::new()
+            .route(
+                "/compressed",
+                get(|| async move {
+                    (
+                        StatusCode::OK,
+                        [("content-encoding", "gzip"), ("content-length", "15")],
+                        "plain-mock-body",
+                    )
+                }),
+            )
+            .route(
+                "/plain",
+                get(|| async move {
+                    (StatusCode::OK, [("content-length", "5")], "hello")
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let client = reqwest::Client::builder().no_gzip().build().unwrap();
+        let proxy = LoopbackProxy::start_with_options(client.clone(), true)
+            .await
+            .unwrap();
+
+        let comp_target = format!("http://127.0.0.1:{}/compressed", mock_addr.port());
+        let comp_q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("url", &comp_target)
+            .finish();
+        let comp_resp = client
+            .get(format!("{}/proxy?{comp_q}", proxy.base_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(comp_resp.status(), reqwest::StatusCode::OK);
+        assert!(comp_resp.headers().get("content-encoding").is_none());
+        assert!(comp_resp.headers().get("content-length").is_none());
+
+        let plain_target = format!("http://127.0.0.1:{}/plain", mock_addr.port());
+        let plain_q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("url", &plain_target)
+            .finish();
+        let plain_resp = client
+            .get(format!("{}/proxy?{plain_q}", proxy.base_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(plain_resp.headers().get("content-length").unwrap(), "5");
+    }
+
+    #[tokio::test]
     async fn remote_http_and_smb_targets_inject_auth_and_serve_ranges() {
         let mock = Router::new().route(
             "/dav/track.flac",
@@ -923,5 +993,17 @@ mod tests {
             "bytes 2-5/10"
         );
         assert_eq!(smb_resp.bytes().await.unwrap().as_ref(), b"2345");
+    }
+
+    #[test]
+    fn sw_js_data_rule_sets_sw_referer() {
+        let target = Url::parse("https://www.youtube.com/sw.js_data").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("referer", HeaderValue::from_static("http://127.0.0.1:5186/"));
+        rewrite_request_headers(&target, &mut headers);
+        assert_eq!(
+            headers.get("referer").and_then(|v| v.to_str().ok()),
+            Some("https://www.youtube.com/sw.js")
+        );
     }
 }

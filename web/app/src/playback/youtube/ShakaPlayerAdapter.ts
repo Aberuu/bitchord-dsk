@@ -39,14 +39,101 @@ interface ShakaResponseArgs {
   arrayBuffer?: Uint8Array | ArrayBuffer;
 }
 
+const activeAdapters = new Set<ShakaPlayerAdapter>();
+let schemeRouterRegistered = false;
+
+function routeSchemeRequest(
+  uri: string,
+  request: shaka.extern.Request,
+  requestType: shaka.net.NetworkingEngine.RequestType,
+  progressUpdated: shaka.extern.ProgressUpdated,
+  headersReceived: shaka.extern.HeadersReceived,
+  config: shaka.extern.SchemePluginConfig,
+): shaka.extern.IAbortableOperation<shaka.extern.Response> {
+  for (const adapter of activeAdapters) {
+    if (adapter.ownsRequestUri(uri)) {
+      return adapter.parseRequest(uri, request, requestType, progressUpdated, headersReceived, config);
+    }
+  }
+  return shaka.net.HttpFetchPlugin.parse(uri, request, requestType, progressUpdated, headersReceived, config);
+}
+
+function ensureSchemeRouterRegistered(): void {
+  if (schemeRouterRegistered) return;
+  const networkingEngine = shaka.net.NetworkingEngine;
+  for (const scheme of ['http', 'https']) {
+    networkingEngine.registerScheme(
+      scheme,
+      routeSchemeRequest,
+      networkingEngine.PluginPriority.PREFERRED,
+    );
+  }
+  schemeRouterRegistered = true;
+}
+
+/** Restores the real googlevideo URI when fetch() reports the local loopback proxy URL. */
+export function resolveUpstreamResponseUri(originalUri: string, responseUrl?: string): string {
+  if (!responseUrl) return originalUri;
+  try {
+    const parsed = new URL(responseUrl);
+    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+      const inner = parsed.searchParams.get('url');
+      if (inner) return inner;
+      return originalUri;
+    }
+    return responseUrl;
+  } catch {
+    return originalUri;
+  }
+}
+
 export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   protected player: shaka.Player | null = null;
   private requestMetadataManager?: RequestMetadataManager;
   private cacheManager?: CacheManager;
   private abortControllers = new Set<AbortController>();
+  private ownedUris = new Set<string>();
+  private disposed = false;
+  private disposePromise: Promise<never> = new Promise<never>(() => {});
+  private disposeReject: ((reason?: unknown) => void) | null = null;
 
   private requestFilter?: (type: shaka.net.NetworkingEngine.RequestType, request: shaka.extern.Request, context?: shaka.extern.RequestContext) => Promise<void>;
   private responseFilter?: (type: shaka.net.NetworkingEngine.RequestType, response: shaka.extern.Response, context?: shaka.extern.RequestContext) => Promise<void>;
+
+  private resetDisposeSignal(): void {
+    this.disposed = false;
+    this.disposePromise = new Promise<never>((_, reject) => {
+      this.disposeReject = reject;
+    });
+    // Prevent unhandled rejections if dispose() fires while no interceptor is awaiting.
+    this.disposePromise.catch(() => {});
+  }
+
+  private raceWithDispose<T>(
+    promise: Promise<T> | T,
+    uri: string,
+    requestType: shaka.net.NetworkingEngine.RequestType,
+  ): Promise<T> {
+    const aborted = () =>
+      new shaka.util.Error(
+        shaka.util.Error.Severity.RECOVERABLE,
+        shaka.util.Error.Category.NETWORK,
+        shaka.util.Error.Code.OPERATION_ABORTED,
+        uri,
+        requestType,
+      );
+    if (this.disposed) return Promise.reject(aborted());
+    return Promise.race([
+      Promise.resolve(promise),
+      this.disposePromise.catch(() => {
+        throw aborted();
+      }),
+    ]);
+  }
+
+  public ownsRequestUri(uri: string): boolean {
+    return this.ownedUris.has(uri) || Boolean(this.requestMetadataManager?.getRequestMetadata(uri));
+  }
 
   public initialize(
     player: shaka.Player,
@@ -57,21 +144,15 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     this.requestMetadataManager = requestMetadataManager;
     this.cacheManager = cacheManager;
 
-    const networkingEngine = shaka.net.NetworkingEngine;
-    const schemes = [ 'http', 'https' ];
-
     if (!shaka.net.HttpFetchPlugin.isSupported())
       throw new Error('The Fetch API is not supported in this browser.');
 
-    schemes.forEach((scheme) => {
-      networkingEngine.registerScheme(
-        scheme, this.parseRequest.bind(this),
-        networkingEngine.PluginPriority.PREFERRED
-      );
-    });
+    this.resetDisposeSignal();
+    activeAdapters.add(this);
+    ensureSchemeRouterRegistered();
   }
 
-  private parseRequest(
+  public parseRequest(
     uri: string,
     request: shaka.extern.Request,
     requestType: shaka.net.NetworkingEngine.RequestType,
@@ -192,7 +273,12 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     };
 
     const shouldReturnEmptyResponse = () => {
-      return requestMetadata.isSABR && (requestMetadata.streamInfo?.redirect || requestMetadata.streamInfo?.sabrContextUpdate);
+      return Boolean(
+        requestMetadata.isSABR &&
+          (requestMetadata.streamInfo?.redirect ||
+            requestMetadata.streamInfo?.sabrContextUpdate ||
+            requestMetadata.streamInfo?.reloadPlaybackContext),
+      );
     };
 
     // Fetch returning a ReadableStream response body is not currently
@@ -316,9 +402,10 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
 
       const response = await fetch(proxyUrl(uri), init);
       headersReceived(headersToGenericObject(response.headers));
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
 
-      if (requestMetadata && init.method !== 'HEAD' && response.headers.get('content-type') === 'application/vnd.yt-ump') {
-        return this.handleUmpResponse(response, requestMetadata, uri, request, requestType, progressUpdated, abortController, minBytes);
+      if (requestMetadata && init.method !== 'HEAD' && response.ok && contentType.includes('application/vnd.yt-ump')) {
+        return await this.handleUmpResponse(response, requestMetadata, uri, request, requestType, progressUpdated, abortController, minBytes);
       }
 
       // Handle other requests normally.
@@ -352,12 +439,17 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
           uri, requestType
         );
       }
+      if (error instanceof shaka.util.Error) {
+        throw error;
+      }
       throw new shaka.util.Error(
         shaka.util.Error.Severity.RECOVERABLE,
         shaka.util.Error.Category.NETWORK,
         shaka.util.Error.Code.HTTP_ERROR,
         uri, error, requestType
       );
+    } finally {
+      this.ownedUris.delete(uri);
     }
   }
 
@@ -414,22 +506,29 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     this.requestFilter = async (type, request, context) => {
       if (type !== shaka.net.NetworkingEngine.RequestType.SEGMENT || !isGoogleVideoURL(request.uris[0]!)) return;
 
-      const modifiedRequest = await interceptor({
-        headers: request.headers,
-        url: request.uris[0]!,
-        method: request.method,
-        segment: {
-          getStartTime: () => context?.segment?.getStartTime() ?? null,
-          isInit: () => !context?.segment
-        },
-        body: request.body
-      });
+      const modifiedRequest = await this.raceWithDispose(
+        interceptor({
+          headers: request.headers,
+          url: request.uris[0]!,
+          method: request.method,
+          segment: {
+            getStartTime: () => context?.segment?.getStartTime() ?? null,
+            isInit: () => !context?.segment
+          },
+          body: request.body
+        }),
+        request.uris[0]!,
+        type,
+      );
 
       if (modifiedRequest) {
         request.uris = modifiedRequest.url ? [ modifiedRequest.url ] : request.uris;
         request.method = modifiedRequest.method || request.method;
         request.headers = modifiedRequest.headers || request.headers;
         request.body = modifiedRequest.body || request.body;
+        if (request.uris[0]) {
+          this.ownedUris.add(request.uris[0]);
+        }
       }
     };
 
@@ -442,29 +541,36 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     if (!networkingEngine) return;
 
     this.responseFilter = async (type, response, context) => {
-      if (type !== shaka.net.NetworkingEngine.RequestType.SEGMENT || !isGoogleVideoURL(response.uri)) return;
+      if (
+        type !== shaka.net.NetworkingEngine.RequestType.SEGMENT ||
+        (!isGoogleVideoURL(response.uri) && !isGoogleVideoURL(response.originalUri))
+      ) return;
 
-      const modifiedResponse = await interceptor({
-        url: response.originalRequest.uris[0]!,
-        method: response.originalRequest.method,
-        headers: response.headers,
-        data: response.data,
-        makeRequest: async (url: string, headers: Record<string, string>) => {
-          const retryParameters = this.player!.getConfiguration().streaming.retryParameters;
-          const redirectRequest = shaka.net.NetworkingEngine.makeRequest([ url ], retryParameters);
-          Object.assign(redirectRequest.headers, headers);
+      const modifiedResponse = await this.raceWithDispose(
+        interceptor({
+          url: response.originalRequest.uris[0]!,
+          method: response.originalRequest.method,
+          headers: response.headers,
+          data: response.data,
+          makeRequest: async (url: string, headers: Record<string, string>) => {
+            const retryParameters = this.player!.getConfiguration().streaming.retryParameters;
+            const redirectRequest = shaka.net.NetworkingEngine.makeRequest([ url ], retryParameters);
+            Object.assign(redirectRequest.headers, headers);
 
-          const requestOperation = networkingEngine.request(type, redirectRequest, context);
-          const redirectResponse = await requestOperation.promise;
+            const requestOperation = networkingEngine.request(type, redirectRequest, context);
+            const redirectResponse = await requestOperation.promise;
 
-          return {
-            url: redirectResponse.uri,
-            method: redirectResponse.originalRequest.method,
-            headers: redirectResponse.headers,
-            data: redirectResponse.data
-          };
-        }
-      });
+            return {
+              url: redirectResponse.uri,
+              method: redirectResponse.originalRequest.method,
+              headers: redirectResponse.headers,
+              data: redirectResponse.data
+            };
+          }
+        }),
+        response.originalRequest.uris[0]!,
+        type,
+      );
 
       if (modifiedResponse) {
         response.data = modifiedResponse.data ?? response.data;
@@ -476,18 +582,25 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   }
 
   public createShakaResponse(args: ShakaResponseArgs): shaka.extern.Response {
+    const upstreamUrl = resolveUpstreamResponseUri(args.uri, args.response.url);
     return makeResponse(
       headersToGenericObject(args.response.headers),
       args.arrayBuffer as any || new ArrayBuffer(0),
       args.response.status,
       args.uri,
-      args.response.url,
+      upstreamUrl,
       args.request,
       args.requestType
     );
   }
 
   public dispose(): void {
+    this.disposed = true;
+    const reject = this.disposeReject;
+    this.disposeReject = null;
+    reject?.(new Error('ShakaPlayerAdapter disposed'));
+    activeAdapters.delete(this);
+    this.ownedUris.clear();
     for (const controller of this.abortControllers) {
       controller.abort();
     }
@@ -495,14 +608,11 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
 
     if (this.player) {
       const networkingEngine = this.player.getNetworkingEngine();
-     
+
       if (networkingEngine && this.requestFilter && this.responseFilter) {
         networkingEngine.unregisterRequestFilter(this.requestFilter);
         networkingEngine.unregisterResponseFilter(this.responseFilter);
       }
-
-      shaka.net.NetworkingEngine.unregisterScheme('http');
-      shaka.net.NetworkingEngine.unregisterScheme('https');
 
       this.player = null;
     }
