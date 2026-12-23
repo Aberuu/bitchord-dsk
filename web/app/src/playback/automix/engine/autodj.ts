@@ -104,6 +104,8 @@ const LOOP_PREPARE_SEC = OUT_SEARCH_SEC + 40;
 const LOOP_SETUP_SEC = 15;
 const SCHEDULE_WINDOW_SEC = 12;
 const EMERGENCY_REMAINING_SEC = 10;
+const MIN_MIXABLE_DURATION_SEC = 20;
+const MIN_PLAYED_BEFORE_MIX_SEC = 1;
 
 /**
  * The auto-mix loop: preload the queue's next track into the idle deck as
@@ -307,6 +309,19 @@ export class AutoDJ {
         this.window = null;
         this.loopPlan = null;
       }
+      const frontDur = front.durationSec;
+      const frontPos = front.reportedTrackTime;
+      if (
+        !Number.isFinite(frontDur) ||
+        frontDur < MIN_MIXABLE_DURATION_SEC ||
+        !Number.isFinite(frontPos) ||
+        frontPos < MIN_PLAYED_BEFORE_MIX_SEC ||
+        front.audio.readyState < 2
+      ) {
+        front.anchor();
+        analyzer.request(playing.videoId, tags(playing), true);
+        return;
+      }
       front.anchor();
       analyzer.request(playing.videoId, tags(playing), true);
 
@@ -362,6 +377,9 @@ export class AutoDJ {
 
   /** Output seconds until the natural blend start on the active deck. */
   private timeToMixOut(cur: TrackAnalysis): number {
+    if (!Number.isFinite(cur.durationSec) || cur.durationSec < MIN_MIXABLE_DURATION_SEC) {
+      return Infinity;
+    }
     const front = this.host.front();
     const now = this.host.ctx.currentTime;
     const pos = front.expectedTrackTime ?? 0;
@@ -398,6 +416,9 @@ export class AutoDJ {
 
   private trackRemaining(): number {
     const front = this.host.front();
+    if (!Number.isFinite(front.durationSec) || front.durationSec < MIN_MIXABLE_DURATION_SEC) {
+      return Infinity;
+    }
     const pos = front.expectedTrackTime ?? 0;
     return front.durationSec - pos;
   }
@@ -414,6 +435,7 @@ export class AutoDJ {
     const queued = this.host.next();
     if (!this.nextKey || queued?.videoId !== this.nextKey) return;
     const from = this.host.front();
+    if (!Number.isFinite(from.durationSec) || from.durationSec < MIN_MIXABLE_DURATION_SEC) return;
     const to = this.host.back();
     const next = (this.bothAnalyzed ? analyzer.get(this.nextKey) : null) ?? stubAnalysis(queued, to.durationSec);
     // The outgoing deck runs free (only its scheduled stop applies); the incoming one follows it.
@@ -489,6 +511,10 @@ export class AutoDJ {
       return;
     }
     const from = this.host.front();
+    if (!Number.isFinite(from.durationSec) || from.durationSec < MIN_MIXABLE_DURATION_SEC) {
+      this.loopPlan = null;
+      return;
+    }
     const to = this.host.back();
     await from.anchorPrecise();
     const now = this.host.ctx.currentTime;
@@ -551,6 +577,9 @@ export class AutoDJ {
       // releases itself once that is played out
       this.settling = blend.to;
       releaseWhenSettled(blend.to, () => this.settling === blend.to);
+      if (blend.to.audio.paused) {
+        void blend.to.audio.play().catch(() => {});
+      }
       this.host.finished();
     }
     if (this.currentKey) this.history.unshift(this.currentKey);

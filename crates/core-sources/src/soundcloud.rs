@@ -185,7 +185,7 @@ fn pick_best_transcoding(track: &RawTrack) -> Option<(&RawTranscoding, &'static 
             continue;
         }
         let Some(url) = t.url.as_deref() else { continue };
-        if url.trim().is_empty() {
+        if url.trim().is_empty() || url.to_ascii_lowercase().contains("/preview/") {
             continue;
         }
         let protocol = t.format.as_ref().and_then(|f| f.protocol.as_deref()).unwrap_or("");
@@ -269,7 +269,7 @@ fn map_tracks(collection: Vec<RawTrack>) -> Vec<SourceCandidateTrack> {
                 sample_rate_hz: Some(44_100),
                 bit_depth: None,
                 lossless: false,
-                transport: if fmt == "hls" { Some("hls".to_string()) } else { None },
+                transport: if fmt == "m3u8" { Some("hls".to_string()) } else { None },
                 hi_res: false,
                 dolby_atmos: false,
                 quality_label: None,
@@ -506,5 +506,61 @@ mod tests {
             .unwrap();
         assert_eq!(resolved.url, "https://cdn.example.com/tarot.m3u8");
         assert_eq!(resolved.codec.as_deref(), Some("AAC"));
+        assert_eq!(hits[0].transport.as_deref(), Some("hls"));
+    }
+
+    #[test]
+    fn rejects_preview_urls_and_tags_hls_transport() {
+        let items = map_tracks(vec![
+            RawTrack {
+                id: 1,
+                title: Some("Snipped Preview".into()),
+                duration: Some(30_000),
+                artwork_url: None,
+                streamable: Some(true),
+                policy: Some("ALLOW".into()),
+                user: Some(RawUser {
+                    username: Some("Artist".into()),
+                    avatar_url: None,
+                }),
+                media: Some(RawMedia {
+                    transcodings: vec![RawTranscoding {
+                        url: Some("https://api-v2.soundcloud.com/media/1/stream/preview/hls".into()),
+                        preset: Some("aac_160k".into()),
+                        snipped: None,
+                        format: Some(RawFormat {
+                            protocol: Some("hls".into()),
+                            mime_type: Some("audio/mp4; codecs=\"mp4a.40.2\"".into()),
+                        }),
+                    }],
+                }),
+            },
+            RawTrack {
+                id: 2,
+                title: Some("Full Track".into()),
+                duration: Some(210_000),
+                artwork_url: None,
+                streamable: Some(true),
+                policy: Some("ALLOW".into()),
+                user: Some(RawUser {
+                    username: Some("Artist".into()),
+                    avatar_url: None,
+                }),
+                media: Some(RawMedia {
+                    transcodings: vec![RawTranscoding {
+                        url: Some("https://api-v2.soundcloud.com/media/2/stream/hls".into()),
+                        preset: Some("aac_160k".into()),
+                        snipped: Some(false),
+                        format: Some(RawFormat {
+                            protocol: Some("hls".into()),
+                            mime_type: Some("audio/mp4; codecs=\"mp4a.40.2\"".into()),
+                        }),
+                    }],
+                }),
+            },
+        ]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "2");
+        assert_eq!(items[0].transport.as_deref(), Some("hls"));
     }
 }

@@ -132,7 +132,8 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   }
 
   public ownsRequestUri(uri: string): boolean {
-    return this.ownedUris.has(uri) || Boolean(this.requestMetadataManager?.getRequestMetadata(uri));
+    // Only match URIs rewritten by this adapter so concurrent dual-deck rn=0 requests never collide.
+    return this.ownedUris.has(uri);
   }
 
   public initialize(
@@ -273,10 +274,14 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     };
 
     const shouldReturnEmptyResponse = () => {
+      const ctxUpdate = requestMetadata.streamInfo?.sabrContextUpdate;
+      const hasUsableContextUpdate = Boolean(
+        ctxUpdate && ctxUpdate.type !== undefined && ctxUpdate.value?.length,
+      );
       return Boolean(
         requestMetadata.isSABR &&
-          (requestMetadata.streamInfo?.redirect ||
-            requestMetadata.streamInfo?.sabrContextUpdate ||
+          (requestMetadata.streamInfo?.redirect?.url ||
+            hasUsableContextUpdate ||
             requestMetadata.streamInfo?.reloadPlaybackContext),
       );
     };

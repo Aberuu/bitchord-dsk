@@ -434,15 +434,40 @@ interface Deck {
   directUrlActive: boolean;
   hls?: import('hls.js').default | null;
   shaka?: import('shaka-player/dist/shaka-player.compiled').default.Player | null;
+  stallTimer?: number;
+  stallStartPos?: number;
 }
+
+const STALL_RECOVERY_MS = 12_000;
+const MAX_CONSECUTIVE_AUTO_SKIPS = 3;
 
 let decks: Deck[] | null = null;
 let decksPromise: Promise<Deck[]> | null = null;
 let active = 0;
 let pendingStartSec = 0;
 let activeUpgradeCancel: (() => void) | null = null;
+let consecutiveAutoFailures = 0;
 const fatalBackupAttempted = new Set<string>();
 const elementRecoveryAttempted = new Set<string>();
+const prematureEndedRecoveryAttempted = new Set<string>();
+const stallRecoveryAttempted = new Set<string>();
+
+function isYouTubeQueueTrack(videoId: string): boolean {
+  return (
+    !videoId.startsWith('local:') &&
+    !videoId.startsWith('webdav:') &&
+    !videoId.startsWith('smb:') &&
+    !videoId.startsWith('backup:')
+  );
+}
+
+function clearDeckStallTimer(deck: Deck) {
+  if (deck.stallTimer) {
+    window.clearTimeout(deck.stallTimer);
+    deck.stallTimer = undefined;
+  }
+  deck.stallStartPos = undefined;
+}
 
 function cancelQualityUpgrade() {
   if (!activeUpgradeCancel) return;
@@ -452,6 +477,7 @@ function cancelQualityUpgrade() {
 }
 
 function silenceDeck(deck: Deck) {
+  clearDeckStallTimer(deck);
   deck.loadedTrackId = null;
   deck.audio.pause();
   if (deck.hls) {
@@ -952,6 +978,9 @@ function getDecks(): Promise<Deck[]> {
         const { queue, index } = usePlayer.getState();
         const entry = queue[index];
         applyTrack(track, entry?.track.videoId === track.videoId ? entry.track : undefined);
+        if (!deck.audio.paused && !deck.audio.ended) {
+          usePlayer.setState({ status: 'playing', error: null });
+        }
       };
       bindElement(deck, n);
       return deck;
@@ -1007,13 +1036,17 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
         current: () => {
           // A party doesn't mix: every member would blend on their own clock (the phone stops too).
           if (partyHooks?.inParty()) return null;
-          const { queue, index, status } = usePlayer.getState();
+          const { queue, index, status, nativeActive } = usePlayer.getState();
+          if (nativeActive || status !== 'playing') return null;
           const entry = queue[index];
-          return entry && status === 'playing' ? queued(entry) : null;
+          return entry ? queued(entry) : null;
         },
         next: () => {
           const plan = planNext(true);
-          return plan?.kind === 'index' ? queued(plan.queue[plan.index]!) : null;
+          if (plan?.kind !== 'index') return null;
+          const entry = plan.queue[plan.index];
+          if (!entry || !isYouTubeQueueTrack(entry.track.videoId)) return null;
+          return queued(entry);
         },
         loadBack: async (videoId) => {
           const back = all[1 - active]!;
@@ -1113,8 +1146,13 @@ function automixHandoff() {
     return;
   }
   active = 1 - active;
-  decks[active]!.loadedTrackId = entry.track.videoId;
-  usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: 'playing' }));
+  const incoming = decks[active]!;
+  incoming.loadedTrackId = entry.track.videoId;
+  if (!holding && incoming.audio.paused) {
+    void incoming.audio.play().catch(() => {});
+  }
+  const nextStatus: PlayerStatus = holding || !incoming.audio.paused ? 'playing' : 'paused';
+  usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: nextStatus }));
   applyTrack(loaded.track, entry.track);
   afterTrackStarted();
   intent();
@@ -2281,6 +2319,7 @@ async function beginAudioElementPlayback(params: {
   }
   deck.loadedTrackId = entry.track.videoId;
   const dur = Number.isFinite(deck.audio.duration) ? deck.audio.duration : (entry.track.durationSec ?? 0);
+  const actuallyPlaying = autoplay && !deck.audio.paused && !deck.audio.ended;
   usePlayer.setState({
     nowPlaying: {
       ...hintOf(entry.track),
@@ -2288,7 +2327,7 @@ async function beginAudioElementPlayback(params: {
       streamInfo,
       stream: streamStats,
     },
-    status: autoplay ? 'playing' : 'paused',
+    status: actuallyPlaying ? 'playing' : 'paused',
   });
   updateMediaSession(usePlayer.getState().nowPlaying);
   afterTrackStarted();
@@ -2515,6 +2554,11 @@ async function upgradeActiveTrackToSource(params: {
       back.gain = 1;
       front.gain = 1;
       applyVolumes();
+    } else if (active === backIndex) {
+      silenceDeck(front);
+      back.gain = 1;
+      front.gain = 1;
+      applyVolumes();
     }
   };
   activeUpgradeCancel = abortUpgrade;
@@ -2584,7 +2628,7 @@ async function upgradeActiveTrackToSource(params: {
 
     back.audio.currentTime = front.audio.currentTime;
     await back.audio.play();
-    if (aborted || !canStillUpgrade() || back.audio.error) {
+    if (aborted || !canStillUpgrade() || back.audio.paused || back.audio.error) {
       abortUpgrade();
       return;
     }
@@ -2661,12 +2705,16 @@ async function startAt(
     autoplay = true,
     backupOnly = false,
     fallbackReason,
+    isRecovery = false,
+    autoRetryAttempted = false,
   }: {
     startSec?: number;
     auto?: boolean;
     autoplay?: boolean;
     backupOnly?: boolean;
     fallbackReason?: string;
+    isRecovery?: boolean;
+    autoRetryAttempted?: boolean;
   } = {},
 ): Promise<void> {
   const state = usePlayer.getState();
@@ -2680,9 +2728,17 @@ async function startAt(
   const token = ++loadToken;
   pendingStartSec = startSec;
   const trackId = entry.track.videoId;
-  if (!backupOnly) {
+  if (!backupOnly && !isRecovery) {
     fatalBackupAttempted.delete(trackId);
     elementRecoveryAttempted.delete(trackId);
+    prematureEndedRecoveryAttempted.delete(trackId);
+    stallRecoveryAttempted.delete(trackId);
+  }
+  if (!auto && !isRecovery) {
+    consecutiveAutoFailures = 0;
+  }
+  if (autoplay && graph?.ctx.state === 'suspended') {
+    void graph.ctx.resume().catch(() => {});
   }
   const isRemoteFile = trackId.startsWith('webdav:') || trackId.startsWith('smb:');
   const isBackupTrack = trackId.startsWith('backup:');
@@ -3035,7 +3091,8 @@ async function startAt(
     deck.loadedTrackId = trackId;
     applyEffectivePlaybackRate(settings);
     applyTrack(track, entry.track);
-    usePlayer.setState({ status: autoplay ? 'playing' : 'paused' });
+    const actuallyPlaying = autoplay && !deck.audio.paused && !deck.audio.ended;
+    usePlayer.setState({ status: actuallyPlaying ? 'playing' : 'paused' });
     afterTrackStarted();
     syncAutomix(settings);
 
@@ -3049,10 +3106,28 @@ async function startAt(
   } catch (error) {
     if (token !== loadToken || (error instanceof Error && error.name === 'SupersededError')) return;
     const message = error instanceof Error ? error.message : String(error);
+    const isPermanent = error instanceof Error && error.name === 'UnplayableError';
     usePlayer.setState({ status: 'error', error: sanitizeUiErrorMessage(message) });
-    // A track the player reached on its own that can't play is skipped, as on the phone.
+    if (auto && !isPermanent && !autoRetryAttempted) {
+      trackLog.w(`retrying transient failure before skipping: ${message}`, trackId);
+      setTimeout(() => {
+        if (token === loadToken) {
+          void startAt(at, { startSec, auto: true, autoplay, autoRetryAttempted: true, isRecovery: true });
+        }
+      }, 1500);
+      return;
+    }
+    // A track the player reached on its own that can't play is skipped, bounded to prevent queue cascades.
     if (auto && planNext(true)) {
-      trackLog.w(`skipping: ${message}`, trackId);
+      consecutiveAutoFailures += 1;
+      if (consecutiveAutoFailures > MAX_CONSECUTIVE_AUTO_SKIPS) {
+        trackLog.w(
+          `stopping auto-skip after ${MAX_CONSECUTIVE_AUTO_SKIPS} consecutive failed tracks: ${message}`,
+          trackId,
+        );
+        return;
+      }
+      trackLog.w(`skipping (${consecutiveAutoFailures}/${MAX_CONSECUTIVE_AUTO_SKIPS}): ${message}`, trackId);
       setTimeout(() => {
         if (token === loadToken) void advance(true);
       }, 1500);
@@ -3128,6 +3203,7 @@ async function advance(auto: boolean): Promise<void> {
 
 /** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
 function afterTrackStarted() {
+  consecutiveAutoFailures = 0;
   trackStartedAtMs = Date.now();
   const { queue, index } = usePlayer.getState();
   const currentEntry = queue[index];
@@ -3464,13 +3540,25 @@ function maybeCrossfade() {
     return;
   }
   const front = decks[active]!;
-  const remaining = front.audio.duration - front.audio.currentTime;
-  if (!Number.isFinite(remaining) || remaining > state.crossfadeSec || remaining < 1) return;
+  const dur = front.audio.duration;
+  const cur = front.audio.currentTime;
+  const remaining = dur - cur;
+  if (
+    !Number.isFinite(dur) ||
+    !Number.isFinite(cur) ||
+    dur < Math.max(15, state.crossfadeSec + 4) ||
+    cur < 2 ||
+    remaining > state.crossfadeSec ||
+    remaining < 1
+  ) {
+    return;
+  }
   const plan = planNext(true);
   if (!plan || plan.kind !== 'index') return;
 
   const back = decks[1 - active]!;
   const entry = plan.queue[plan.index]!;
+  if (!isYouTubeQueueTrack(entry.track.videoId)) return;
   const token = ++loadToken;
   fade = { token, frame: 0, pending: true };
   back.loadedTrackId = null;
@@ -3481,9 +3569,25 @@ function maybeCrossfade() {
 
   back.engine
     .load(entry.track.videoId, { autoplay: true })
-    .then((track) => {
+    .then(async (track) => {
       if (!fade || fade.token !== token || !decks) {
         silenceDeck(back);
+        return;
+      }
+      if (back.audio.paused) {
+        await back.audio.play().catch(() => {});
+      }
+      if (!fade || fade.token !== token || !decks) {
+        silenceDeck(back);
+        return;
+      }
+      if (back.audio.paused) {
+        trackLog.w('crossfade incoming track stayed paused; aborting fade', entry.track.videoId);
+        fade = null;
+        back.gain = 1;
+        silenceDeck(back);
+        applyVolumes();
+        if (front.audio.ended) void advance(true);
         return;
       }
       fade.pending = false;
@@ -3577,14 +3681,56 @@ function bindElement(deck: Deck, n: number) {
     usePlayer.setState({ status });
   };
   const engineRecovering = () => Boolean((deck.engine as { isRecovering?: boolean }).isRecovering);
-  element.addEventListener('playing', () => set('playing'));
+  const scheduleStallWatchdog = () => {
+    if (!ownsActiveTrack() || holding || engineRecovering() || element.paused || element.ended) return;
+    if (deck.stallTimer) return;
+    const startPos = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+    const vid = deck.loadedTrackId;
+    deck.stallStartPos = startPos;
+    deck.stallTimer = window.setTimeout(() => {
+      deck.stallTimer = undefined;
+      deck.stallStartPos = undefined;
+      const st = usePlayer.getState();
+      const curPos = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+      if (
+        !ownsActiveTrack() ||
+        holding ||
+        engineRecovering() ||
+        element.paused ||
+        element.ended ||
+        st.status !== 'buffering' ||
+        Math.abs(curPos - startPos) >= 0.25 ||
+        !vid ||
+        st.index < 0 ||
+        stallRecoveryAttempted.has(vid)
+      ) {
+        return;
+      }
+      if (stallRecoveryAttempted.size > 64) stallRecoveryAttempted.clear();
+      stallRecoveryAttempted.add(vid);
+      trackLog.w(`stream stalled at ${curPos.toFixed(1)}s for ${STALL_RECOVERY_MS / 1000}s; recovering`, vid);
+      void startAt(st.index, { startSec: curPos, autoplay: true, isRecovery: true });
+    }, STALL_RECOVERY_MS);
+  };
+  element.addEventListener('playing', () => {
+    clearDeckStallTimer(deck);
+    set('playing');
+  });
   element.addEventListener('pause', () => {
+    clearDeckStallTimer(deck);
     if (!element.ended && !engineRecovering()) set('paused');
   });
   element.addEventListener('waiting', () => {
-    if (!engineRecovering()) set('buffering');
+    if (!engineRecovering()) {
+      set('buffering');
+      scheduleStallWatchdog();
+    }
+  });
+  element.addEventListener('stalled', () => {
+    if (!engineRecovering()) scheduleStallWatchdog();
   });
   element.addEventListener('error', () => {
+    clearDeckStallTimer(deck);
     if (!ownsActiveTrack() || holding || engineRecovering()) return;
     const { nowPlaying, index, status } = usePlayer.getState();
     const vid = nowPlaying?.videoId ?? deck.loadedTrackId;
@@ -3594,7 +3740,7 @@ function bindElement(deck: Deck, n: number) {
       elementRecoveryAttempted.add(vid);
       const resumeSec = Number.isFinite(element.currentTime) ? element.currentTime : 0;
       trackLog.w(`direct audio error (${mediaMsg}); retrying stream at ${resumeSec.toFixed(1)}s`, vid);
-      void startAt(index, { startSec: resumeSec, autoplay: true });
+      void startAt(index, { startSec: resumeSec, autoplay: true, isRecovery: true });
       return;
     }
     if (deck.directUrlActive) {
@@ -3603,7 +3749,35 @@ function bindElement(deck: Deck, n: number) {
     }
   });
   element.addEventListener('ended', () => {
-    if (!ownsActiveTrack() || holding) return;
+    clearDeckStallTimer(deck);
+    if (!ownsActiveTrack() || holding || engineRecovering()) return;
+    const state = usePlayer.getState();
+    if (state.status === 'loading') return;
+    const vid = state.nowPlaying?.videoId ?? deck.loadedTrackId;
+    const declaredDur = state.nowPlaying?.durationSec ?? 0;
+    const mediaDur = Number.isFinite(element.duration) && element.duration > 0 ? element.duration : 0;
+    const expectedDur = Math.max(declaredDur, mediaDur);
+    const pos = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+    const marginSec = Math.max(15, expectedDur * 0.12);
+    const naturalMediaEnd =
+      mediaDur > 0 &&
+      pos >= mediaDur - 2 &&
+      (declaredDur <= 0 || Math.abs(mediaDur - declaredDur) <= 12);
+    const isPrematureEof =
+      expectedDur >= 30 &&
+      pos < expectedDur - marginSec &&
+      !naturalMediaEnd;
+    if (isPrematureEof && vid && state.index >= 0 && !prematureEndedRecoveryAttempted.has(vid)) {
+      if (prematureEndedRecoveryAttempted.size > 64) prematureEndedRecoveryAttempted.clear();
+      prematureEndedRecoveryAttempted.add(vid);
+      if (fade?.pending) cancelCrossfade();
+      trackLog.w(
+        `stream ended prematurely at ${pos.toFixed(1)}s of ${expectedDur.toFixed(1)}s; recovering current track`,
+        vid,
+      );
+      void startAt(state.index, { startSec: pos, autoplay: true, isRecovery: true });
+      return;
+    }
     endedListeners.forEach((listener) => listener());
     if (fade?.pending) cancelCrossfade();
     if (graph?.dj.forceHandoff()) return;
@@ -3611,6 +3785,13 @@ function bindElement(deck: Deck, n: number) {
   });
   element.addEventListener('timeupdate', () => {
     if (!ownsActiveTrack()) return;
+    if (
+      deck.stallTimer &&
+      deck.stallStartPos !== undefined &&
+      Math.abs((Number.isFinite(element.currentTime) ? element.currentTime : 0) - deck.stallStartPos) >= 0.25
+    ) {
+      clearDeckStallTimer(deck);
+    }
     maybeCrossfade();
     ensureAutoplay();
   });

@@ -95,9 +95,23 @@ export function useDesktopIntegrations(): void {
             if (p.status !== 'playing') p.togglePlay();
             break;
           case 'pause':
+            // Ignore OS SMTC pause echoes fired while loading or refreshing WinRT metadata.
+            if (
+              p.status === 'loading' ||
+              Date.now() - Math.max(metadataUpdatedAtRef.current, lastTrackTransitionAtRef.current) < 1200
+            ) {
+              break;
+            }
+            if (p.status === 'playing' || p.status === 'buffering') p.togglePlay();
+            break;
           case 'stop':
-            // Ignore OS SMTC pause echoes fired while Windows updates track metadata.
-            if (Date.now() - metadataUpdatedAtRef.current < 350) break;
+            // Windows and Bluetooth receivers can emit spurious Stop events while resetting metadata.
+            if (
+              p.status === 'loading' ||
+              Date.now() - Math.max(metadataUpdatedAtRef.current, lastTrackTransitionAtRef.current) < 1500
+            ) {
+              break;
+            }
             if (p.status === 'playing' || p.status === 'buffering') p.togglePlay();
             break;
           case 'toggle':
@@ -181,17 +195,26 @@ export function useDesktopIntegrations(): void {
   }, [nativeActive]);
 
   const lastMetadataKeyRef = useRef('');
+  const lastVideoIdRef = useRef<string | null>(null);
   const metadataUpdatedAtRef = useRef(0);
+  const lastTrackTransitionAtRef = useRef(0);
+  const lastSmtcPlaybackSyncAtRef = useRef(0);
 
   useEffect(() => {
     if (!isTauriDesktop() || !nowPlaying) return;
+    if (status === 'loading' || lastVideoIdRef.current !== nowPlaying.videoId) {
+      lastVideoIdRef.current = nowPlaying.videoId;
+      lastTrackTransitionAtRef.current = Date.now();
+    }
+    const waitingForFinalMeta =
+      status === 'loading' && nowPlaying.durationSec <= 0 && nowPlaying.streamInfo === null;
     const entry = queue[index]?.track;
     const album = entry?.videoId === nowPlaying.videoId ? entry.album?.name ?? null : null;
     const coverUrl = nowPlaying.artworkUrl ? artworkAtPixels(nowPlaying.artworkUrl, 512) : null;
     const durationMs = nowPlaying.durationSec > 0 ? Math.round(nowPlaying.durationSec * 1000) : null;
     const metadataKey = `${nowPlaying.videoId}|${nowPlaying.title}|${nowPlaying.artist}|${album ?? ''}|${coverUrl ?? ''}|${durationMs ?? 0}`;
 
-    if (lastMetadataKeyRef.current !== metadataKey) {
+    if (!waitingForFinalMeta && lastMetadataKeyRef.current !== metadataKey) {
       lastMetadataKeyRef.current = metadataKey;
       metadataUpdatedAtRef.current = Date.now();
       void desktopApi
@@ -230,6 +253,7 @@ export function useDesktopIntegrations(): void {
   useEffect(() => {
     if (!isTauriDesktop()) return;
     const head = getPlayhead();
+    lastSmtcPlaybackSyncAtRef.current = Date.now();
     void desktopApi
       .smtcUpdatePlayback({
         status,
@@ -237,6 +261,21 @@ export function useDesktopIntegrations(): void {
       })
       .catch(() => {});
   }, [status, nowPlaying?.videoId]);
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const syncSeeked = () => {
+      const state = usePlayer.getState();
+      const head = getPlayhead();
+      if (!head) return;
+      lastSmtcPlaybackSyncAtRef.current = Date.now();
+      void desktopApi
+        .smtcUpdatePlayback({ status: state.status, positionMs: Math.round(head.sec * 1000) })
+        .catch(() => {});
+    };
+    window.addEventListener('seeked', syncSeeked, true);
+    return () => window.removeEventListener('seeked', syncSeeked, true);
+  }, []);
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
@@ -248,7 +287,9 @@ export function useDesktopIntegrations(): void {
       }
 
       const head = getPlayhead();
-      if (state.status === 'playing' && head) {
+      const nowMs = Date.now();
+      if (state.status === 'playing' && head && nowMs - lastSmtcPlaybackSyncAtRef.current >= 15_000) {
+        lastSmtcPlaybackSyncAtRef.current = nowMs;
         void desktopApi
           .smtcUpdatePlayback({ status: 'playing', positionMs: Math.round(head.sec * 1000) })
           .catch(() => {});

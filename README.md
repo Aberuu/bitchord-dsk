@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.81.1-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.81.1%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.81.2-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.81.2%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.81.1`
-> **BitChord Desktop v1.81.1 is now available for Windows!**
-> Fixes **`Empty stream response`** and mid-track cutoffs with fresh YouTube session refresh and SABR-first playback, enables reliable desktop **BotGuard** startup, adds **backup source fallback** for downloads and Cast, and introduces a quick **`Retry`** button in the player bar LCD.
+> ### 🎉 Release `v1.81.2`
+> **BitChord Desktop v1.81.2 is now available for Windows!**
+> Eliminates unexpected mid-song track skips and self-pausing playback by resolving Windows media-key conflicts, guarding premature stream endings, isolating dual-deck Crossfade and AutoMix transitions, adding mid-stream stall recovery, and filtering SoundCloud 30-second previews.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.81.1`)
+## 🚦 Release & Feature Status (`v1.81.2`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -284,7 +284,13 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.81.1` (Current Release - `Z` Bump)
+### `v1.81.2` (Current Release - `Z` Bump)
+- **No Self-Pausing Windows Media Control Conflicts:** Disabled competing Chromium media-key handling and background autoplay blocking uniformly across all desktop windows, mapped loading and buffering states to active playback in Windows SMTC, coalesced rapid status updates, and suppressed OS pause/stop echoes during track changes and metadata refreshes.
+- **No Unexpected Mid-Song Skips (Premature EOF, AutoMix & Crossfade):** Added premature-end recovery so interrupted streams resume the current song instead of skipping ahead, blocked AutoMix from triggering when track duration is still unavailable during startup, isolated dual-deck SABR requests so Crossfade tracks never collide, and guarded Crossfade against short tracks, non-YouTube queue items, and paused incoming decks.
+- **Mid-Stream Stall Recovery & Bounded Auto-Skip:** Added a 12-second stall watchdog that recovers frozen streams at the current position, retries transient failures once before advancing, caps consecutive auto-skips at 3 tracks, keeps UI play/pause status aligned with real audio state, and retries aborted startup play calls cleanly.
+- **Backup Source Stability:** Filtered out SoundCloud `/preview/` transcodings even when snippet flags are missing and tagged SoundCloud HLS streams properly.
+
+### `v1.81.1`
 - **Smooth YouTube SABR Streaming & Fresh Session Refresh:** Disabled stale `youtubei.js` session caching while keeping the player script cached, restored the `/sw.js_data` referer header, resolved loopback proxy URIs inside the Shaka response filter, isolated dual-deck scheme routing, added `reloadPlaybackContext` handling, and switched recovery to SABR-first with starvation-aware empty UMP pacing protection so playback and seeking past 60s no longer stop with `Empty stream response` or `HTTP 403`.
 - **Reliable Desktop BotGuard & Fast Track Switching:** Returned the Tauri bridge immediately before extension detection resolves, checked bridge availability before initializing the BotGuard VM, restored WebPO attestation for `VISIONOS` SABR, and aborted pending interceptors immediately on adapter disposal so stopping or switching tracks completes in milliseconds.
 - **Hardened Networking, Download & Cast Fallback:** Synced non-web client User-Agent headers, omitted `content-length` on compressed upstream responses, added `reqwest` connect/keepalive/idle timeouts, matched download headers per YouTube client tag, and added automatic backup source fallback for downloads and Cast.

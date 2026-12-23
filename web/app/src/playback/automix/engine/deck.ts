@@ -262,7 +262,14 @@ export class Deck {
         if (took > 0 && took < 1) this.latencySec = this.latencySec * 0.5 + took * 0.5;
       };
       audio.addEventListener('playing', started, { once: true });
-      void audio.play().catch(() => {});
+      void audio.play().catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'NotAllowedError') return;
+        setTimeout(() => {
+          if (this.locked && audio.paused && this.timeline.activeAt(this.ctx.currentTime)) {
+            void audio.play().catch(() => {});
+          }
+        }, 150);
+      });
     }
   }
 

@@ -23,6 +23,9 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tracing_subscriber::EnvFilter;
 
+pub const WEBVIEW_ADDITIONAL_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling --autoplay-policy=no-user-gesture-required";
+
 pub struct AppState {
     pub vault: Arc<SecretVault>,
     pub yt_auth: Arc<YouTubeAuthService>,

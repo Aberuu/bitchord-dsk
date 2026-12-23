@@ -47,6 +47,7 @@ pub fn open_youtube_login(app: &AppHandle, keep_signed_in: bool) -> Result<()> {
     std::thread::spawn(move || {
         let window = match WebviewWindowBuilder::new(&handle, "auth-youtube", WebviewUrl::External(url))
             .title("Sign in to YouTube Music")
+            .additional_browser_args(crate::WEBVIEW_ADDITIONAL_BROWSER_ARGS)
             .user_agent(CHROME_USER_AGENT)
             .inner_size(520.0, 720.0)
             .visible(true)
@@ -124,6 +125,7 @@ pub fn open_spotify_login(app: &AppHandle) -> Result<()> {
     std::thread::spawn(move || {
         if let Err(err) = WebviewWindowBuilder::new(&handle, "auth-spotify", WebviewUrl::External(url))
             .title("Sign in to Spotify")
+            .additional_browser_args(crate::WEBVIEW_ADDITIONAL_BROWSER_ARGS)
             .user_agent(CHROME_USER_AGENT)
             .inner_size(520.0, 720.0)
             .visible(true)
@@ -179,6 +181,7 @@ pub fn open_discord_login(app: &AppHandle) -> Result<()> {
         // Read token through document title change so external discord.com never receives Tauri IPC access.
         if let Err(err) = WebviewWindowBuilder::new(&handle, "auth-discord", WebviewUrl::External(url))
             .title("Connect Discord")
+            .additional_browser_args(crate::WEBVIEW_ADDITIONAL_BROWSER_ARGS)
             .user_agent(CHROME_USER_AGENT)
             .inner_size(520.0, 720.0)
             .visible(true)

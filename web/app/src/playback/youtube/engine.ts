@@ -124,9 +124,14 @@ export class YouTubeEngine {
     // otherwise, which is Safari: unsupported, but it must not crash.
     const opus = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/webm; codecs="opus"');
     this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
-    // Clear consecutive empty/aborted UMP error tracking once playback actually advances.
+    // Clear consecutive empty/aborted UMP error tracking only once buffer health genuinely recovers.
     this.audio.addEventListener('timeupdate', () => {
-      if (this.current && this.consecutiveUmpErrors.videoId === this.current.videoId && this.consecutiveUmpErrors.count > 0) {
+      if (
+        this.current &&
+        this.consecutiveUmpErrors.videoId === this.current.videoId &&
+        this.consecutiveUmpErrors.count > 0 &&
+        bufferedAheadSec(this.audio) >= 5
+      ) {
         this.consecutiveUmpErrors = { videoId: '', count: 0 };
       }
     });
@@ -157,9 +162,16 @@ export class YouTubeEngine {
         rebufferingGoal: 0.01,
         bufferBehind: 300,
         retryParameters: { maxAttempts: 1, baseDelay: 1000, backoffFactor: 1, fuzzFactor: 0.5, timeout: 30_000 },
-        // Refusals and repeated starved empty UMP failures escalate immediately to client failover.
+        // Refusals, active recoveries, critical non-UMP errors, and repeated starved empty UMP failures escalate immediately.
         failureCallback: (error: shaka.util.Error) => {
+          if (this.recovering || this.loading || !this.current) return;
           if (isRefusal(error)) return;
+          if (
+            error.severity === shaka.util.Error.Severity.CRITICAL &&
+            !isEmptyOrAbortedUmpError(error)
+          ) {
+            return;
+          }
           if (
             isEmptyOrAbortedUmpError(error) &&
             bufferedAheadSec(this.audio) < 2 &&
@@ -350,15 +362,32 @@ export class YouTubeEngine {
       if (direct || hasDirectVideo(info)) this.direct = resolved;
 
       if (autoplay) {
-        await this.audio.play().catch((error: unknown) => {
-          // Autoplay without a gesture is refused; the track is loaded and the
-          // play button will start it.
-          if (error instanceof DOMException && error.name === 'NotAllowedError') {
-            trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
-          } else throw error;
-        });
+        let autoplayBlocked = false;
+        const attemptPlay = async (allowAbort: boolean): Promise<void> => {
+          try {
+            await this.audio.play();
+          } catch (error: unknown) {
+            // Autoplay without a gesture is refused; the track stays loaded for a tap.
+            if (error instanceof DOMException && error.name === 'NotAllowedError') {
+              autoplayBlocked = true;
+              trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
+              return;
+            }
+            if (allowAbort && error instanceof DOMException && error.name === 'AbortError') {
+              return;
+            }
+            throw error;
+          }
+        };
+        await attemptPlay(true);
+        await this.firstAudio(generation);
+        this.checkCurrent(generation);
+        if (this.audio.paused && !autoplayBlocked) {
+          await attemptPlay(false);
+        }
+      } else {
+        await this.firstAudio(generation);
       }
-      await this.firstAudio(generation);
 
       const basic = info.basic_info;
       return {

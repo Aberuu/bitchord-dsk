@@ -913,4 +913,165 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     expect(clientsFor('vid-empty-ump', false)).not.toContain('VISIONOS');
     expect(recoveredSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('isolates concurrent dual-deck ShakaPlayerAdapter routing when both use rn=0', () => {
+    const isSupportedSpy = vi.spyOn(shaka.net.HttpFetchPlugin, 'isSupported').mockReturnValue(true);
+    const makeFakePlayer = () =>
+      ({
+        getNetworkingEngine: () => ({
+          registerRequestFilter: vi.fn(),
+          unregisterRequestFilter: vi.fn(),
+          registerResponseFilter: vi.fn(),
+          unregisterResponseFilter: vi.fn(),
+        }),
+      }) as unknown as shaka.Player;
+
+    const sharedMetaA = {
+      getRequestMetadata: vi.fn((url: string) => (new URL(url).searchParams.get('rn') === '0' ? { isSABR: true } : undefined)),
+    };
+    const deckA = new ShakaPlayerAdapter();
+    const deckB = new ShakaPlayerAdapter();
+    deckA.initialize(makeFakePlayer(), sharedMetaA as never, undefined as never);
+    deckB.initialize(makeFakePlayer(), { getRequestMetadata: () => undefined } as never, undefined as never);
+
+    const uriA = 'https://rr1---sn.googlevideo.com/videoplayback?sabr=1&rn=0&id=a';
+    const uriB = 'https://rr2---sn.googlevideo.com/videoplayback?sabr=1&rn=0&id=b';
+    (deckA as unknown as { ownedUris: Set<string> }).ownedUris.add(uriA);
+    (deckB as unknown as { ownedUris: Set<string> }).ownedUris.add(uriB);
+
+    expect(deckA.ownsRequestUri(uriA)).toBe(true);
+    expect(deckA.ownsRequestUri(uriB)).toBe(false);
+    expect(deckB.ownsRequestUri(uriB)).toBe(true);
+    expect(deckB.ownsRequestUri(uriA)).toBe(false);
+
+    deckA.dispose();
+    deckB.dispose();
+    isSupportedSpy.mockRestore();
+  });
+
+  it('throws recoverable error when sabrContextUpdate has an empty value instead of returning 0 bytes', async () => {
+    const adapter = new ShakaPlayerAdapter();
+    const upstream = 'https://rr2---sn.googlevideo.com/videoplayback?expire=123&sabr=1&rn=2';
+    const metaEmptyCtx = {
+      isSABR: true,
+      streamInfo: { sabrContextUpdate: { type: 1, value: new Uint8Array(0) } },
+    };
+
+    const call = (
+      adapter as unknown as {
+        handleUmpResponse: (
+          response: Response,
+          requestMetadata: unknown,
+          uri: string,
+          request: shaka.extern.Request,
+          requestType: shaka.net.NetworkingEngine.RequestType,
+          progressUpdated: () => void,
+          abortController: AbortController,
+          minBytes: number,
+        ) => Promise<shaka.extern.Response>;
+      }
+    ).handleUmpResponse(
+      {
+        status: 200,
+        ok: true,
+        url: `http://127.0.0.1:54321/tok/proxy?url=${encodeURIComponent(upstream)}`,
+        headers: new Headers({ 'content-type': 'application/vnd.yt-ump' }),
+        body: null,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      } as unknown as Response,
+      metaEmptyCtx,
+      upstream,
+      { uris: [upstream], method: 'POST', headers: {} } as unknown as shaka.extern.Request,
+      shaka.net.NetworkingEngine.RequestType.SEGMENT,
+      () => {},
+      new AbortController(),
+      0,
+    );
+
+    await expect(call).rejects.toMatchObject({
+      code: shaka.util.Error.Code.HTTP_ERROR,
+      data: expect.arrayContaining(['Empty response with no redirect information']),
+    });
+  });
+
+  it('keeps consecutiveUmpErrors during timeupdate when buffered < 2s and clears once buffered >= 5s', () => {
+    const audio = new Audio();
+    Object.defineProperty(audio, 'currentTime', { value: 10, writable: true, configurable: true });
+    let bufferedEnd = 11.2;
+    Object.defineProperty(audio, 'buffered', {
+      configurable: true,
+      get: () => ({ length: 1, start: () => 0, end: () => bufferedEnd }),
+    });
+
+    const engine = new YouTubeEngine(audio);
+    const internals = engine as unknown as {
+      current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } | null;
+      consecutiveUmpErrors: { videoId: string; count: number };
+    };
+    internals.current = { videoId: 'vid-buf', client: 'VISIONOS', signed: false, mode: 'SABR' };
+    internals.consecutiveUmpErrors = { videoId: 'vid-buf', count: 2 };
+
+    audio.dispatchEvent(new Event('timeupdate'));
+    expect(internals.consecutiveUmpErrors.count).toBe(2);
+
+    bufferedEnd = 16;
+    audio.dispatchEvent(new Event('timeupdate'));
+    expect(internals.consecutiveUmpErrors.count).toBe(0);
+  });
+
+  it('retries play() after firstAudio when initial play() rejects with AbortError in loadMode', async () => {
+    const audio = new Audio();
+    Object.defineProperty(audio, 'paused', { value: true, writable: true, configurable: true });
+    const playSpy = vi
+      .spyOn(audio, 'play')
+      .mockRejectedValueOnce(new DOMException('interrupted by load', 'AbortError'))
+      .mockImplementationOnce(async () => {
+        Object.defineProperty(audio, 'paused', { value: false, writable: true, configurable: true });
+      });
+
+    const engine = new YouTubeEngine(audio);
+    const engineAny = engine as unknown as {
+      startStream: (
+        player: shaka.Player,
+        resolved: resolver.ResolvedPlayer,
+        startSec: number,
+        autoplay: boolean,
+        generation: number,
+        preferSabr?: boolean,
+      ) => Promise<{ stream: { mode: 'direct' | 'SABR' } }>;
+      sabrManifest: ReturnType<typeof vi.fn>;
+      selectAudio: ReturnType<typeof vi.fn>;
+      firstAudio: ReturnType<typeof vi.fn>;
+    };
+    engineAny.sabrManifest = vi.fn(async () => '<MPD />');
+    engineAny.selectAudio = vi.fn(() => ({
+      label: '251 opus 140kbps',
+      stats: { codec: 'Opus', itag: '251', bitrateKbps: 140, sampleRateHz: 48000, channels: 2 },
+    }));
+    engineAny.firstAudio = vi.fn(async () => {});
+
+    const fakePlayer = {
+      unload: vi.fn(async () => {}),
+      load: vi.fn(async () => {}),
+      seekRange: () => ({ start: 0, end: 240 }),
+    } as unknown as shaka.Player;
+    const resolved = {
+      videoId: 'vid-abort-retry',
+      client: 'VISIONOS',
+      signed: false,
+      yt: {} as resolver.ResolvedPlayer['yt'],
+      info: {
+        basic_info: { title: 'Track', author: 'Artist', duration: 240, thumbnail: [] },
+        streaming_data: {
+          server_abr_streaming_url: 'https://rr1.googlevideo.com/sabr',
+          adaptive_formats: [],
+        },
+        player_config: null,
+      },
+    } as unknown as resolver.ResolvedPlayer;
+
+    await engineAny.startStream(fakePlayer, resolved, 0, true, 0, true);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(audio.paused).toBe(false);
+  });
 });
