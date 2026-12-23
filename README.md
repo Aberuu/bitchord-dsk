@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.81.2-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.81.2%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.81.3-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.81.3%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.81.2`
-> **BitChord Desktop v1.81.2 is now available for Windows!**
-> Eliminates unexpected mid-song track skips and self-pausing playback by resolving Windows media-key conflicts, guarding premature stream endings, isolating dual-deck Crossfade and AutoMix transitions, adding mid-stream stall recovery, and filtering SoundCloud 30-second previews.
+> ### 🎉 Release `v1.81.3`
+> **BitChord Desktop v1.81.3 is now available for Windows!**
+> Fixes the **59-second audio cutoff** by prioritizing attested YouTube Music streams, isolating desktop BotGuard challenge headers with startup pre-warming, hardening chunk-safe SABR stream framing, eliminating failover ping-pong loops and dead silence, and improving direct-stream and Cast relay fallback.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.81.2`)
+## 🚦 Release & Feature Status (`v1.81.3`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -284,7 +284,13 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.81.2` (Current Release - `Z` Bump)
+### `v1.81.3` (Current Release - `Z` Bump)
+- **Fixed 59-Second Audio Cutoff:** Prioritized attested YouTube Music streaming ahead of mobile/VR clients that YouTube caps at 60 seconds, pre-warmed BotGuard on desktop startup, stripped browser `Origin`/`Referer` headers from BotGuard challenge requests, added request timeouts, and retried cleanly when token refreshes collide.
+- **Lossless SABR Framing & Protection Detection:** Replaced incremental UMP stream reading so split packet headers across TCP chunks are never dropped, prevented trailing segments from overwriting active stream metadata, matched init vs media segments, and mapped attestation refusals (`SPS 2`) cleanly for immediate recovery.
+- **Seamless Failover Without Ping-Pong Loops or Dead Silence:** Stopped mid-stream recovery from resetting excluded clients, allowed recovery loads to retry pacing errors properly, failed fast on early load refusals before waiting 15 seconds, escalated stalled buffer walls proactively without restarting starvation counters, and limited BotGuard invalidation to WebPO clients with one immediate refresh retry.
+- **Stall Watchdog, Direct-Stream & Cast Relay Fallback:** Extended the 12-second stall watchdog to catch frozen playback even while status reads `playing`, walked remaining clients when the first returns SABR-only for direct streams/analysis, aligned Cast relay headers per client tag, and added timeout/abort support to desktop bridge calls.
+
+### `v1.81.2`
 - **No Self-Pausing Windows Media Control Conflicts:** Disabled competing Chromium media-key handling and background autoplay blocking uniformly across all desktop windows, mapped loading and buffering states to active playback in Windows SMTC, coalesced rapid status updates, and suppressed OS pause/stop echoes during track changes and metadata refreshes.
 - **No Unexpected Mid-Song Skips (Premature EOF, AutoMix & Crossfade):** Added premature-end recovery so interrupted streams resume the current song instead of skipping ahead, blocked AutoMix from triggering when track duration is still unavailable during startup, isolated dual-deck SABR requests so Crossfade tracks never collide, and guarded Crossfade against short tracks, non-YouTube queue items, and paused incoming decks.
 - **Mid-Stream Stall Recovery & Bounded Auto-Skip:** Added a 12-second stall watchdog that recovers frozen streams at the current position, retries transient failures once before advancing, caps consecutive auto-skips at 3 tracks, keeps UI play/pause status aligned with real audio state, and retries aborted startup play calls cleanly.

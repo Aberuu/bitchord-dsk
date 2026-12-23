@@ -70,6 +70,7 @@ export class SupersededError extends Error {
 
 /** How long to wait before re-asking after the server sent no media (its backoffs measured 0-2s). */
 const RETRY_STREAMING_SECONDS = 2;
+const STALLED_BUFFERED_UMP_THRESHOLD = 4;
 
 /** Upper bound for waiting on BotGuard before falling back to cold-start on WebPO SABR clients. */
 const WEBPO_FIRST_REQUEST_TIMEOUT_MS = 1_200;
@@ -98,8 +99,17 @@ export class YouTubeEngine {
   private generation = 0;
   private loading = false;
   private recovering = false;
+  private recoveringVideoId = '';
   private recoveryState: { videoId: string; count: number } = { videoId: '', count: 0 };
   private consecutiveUmpErrors: { videoId: string; count: number } = { videoId: '', count: 0 };
+  private stalledBufferedUmp: { videoId: string; bufferedEnd: number; count: number } = {
+    videoId: '',
+    bufferedEnd: -1,
+    count: 0,
+  };
+  private botguardRefreshedFor = '';
+  private abortFirstAudio: ((error: unknown) => void) | null = null;
+  private pendingLoadError: unknown = null;
   private directRefused = new Map<string, number>();
   private current: { videoId: string; client: PlayerClientName; signed: boolean; mode: 'direct' | 'SABR' } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
@@ -124,15 +134,22 @@ export class YouTubeEngine {
     // otherwise, which is Safari: unsupported, but it must not crash.
     const opus = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/webm; codecs="opus"');
     this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
-    // Clear consecutive empty/aborted UMP error tracking only once buffer health genuinely recovers.
+    // Clear UMP error tracking once buffer health recovers or advances past a stall point.
     this.audio.addEventListener('timeupdate', () => {
+      if (!this.current) return;
       if (
-        this.current &&
         this.consecutiveUmpErrors.videoId === this.current.videoId &&
         this.consecutiveUmpErrors.count > 0 &&
         bufferedAheadSec(this.audio) >= 5
       ) {
         this.consecutiveUmpErrors = { videoId: '', count: 0 };
+      }
+      if (
+        this.stalledBufferedUmp.videoId === this.current.videoId &&
+        this.stalledBufferedUmp.count > 0 &&
+        bufferedEndSec(this.audio) > this.stalledBufferedUmp.bufferedEnd + 0.5
+      ) {
+        this.stalledBufferedUmp = { videoId: '', bufferedEnd: -1, count: 0 };
       }
     });
   }
@@ -162,9 +179,9 @@ export class YouTubeEngine {
         rebufferingGoal: 0.01,
         bufferBehind: 300,
         retryParameters: { maxAttempts: 1, baseDelay: 1000, backoffFactor: 1, fuzzFactor: 0.5, timeout: 30_000 },
-        // Refusals, active recoveries, critical non-UMP errors, and repeated starved empty UMP failures escalate immediately.
+        // Refusals, active recoveries, critical non-UMP errors, and repeated stalled/starved UMP errors escalate immediately.
         failureCallback: (error: shaka.util.Error) => {
-          if (this.recovering || this.loading || !this.current) return;
+          if (!this.current || (this.recovering && !this.loading)) return;
           if (isRefusal(error)) return;
           if (
             error.severity === shaka.util.Error.Severity.CRITICAL &&
@@ -172,10 +189,17 @@ export class YouTubeEngine {
           ) {
             return;
           }
+          if (this.loading) {
+            if (isEmptyOrAbortedUmpError(error) && this.consecutiveUmpErrors.count >= 3) {
+              return;
+            }
+            player.retryStreaming(RETRY_STREAMING_SECONDS);
+            return;
+          }
           if (
             isEmptyOrAbortedUmpError(error) &&
-            bufferedAheadSec(this.audio) < 2 &&
-            this.consecutiveUmpErrors.count >= 3
+            ((bufferedAheadSec(this.audio) < 2 && this.consecutiveUmpErrors.count >= 3) ||
+              this.stalledBufferedUmp.count >= STALLED_BUFFERED_UMP_THRESHOLD)
           ) {
             return;
           }
@@ -217,8 +241,16 @@ export class YouTubeEngine {
    */
   async load(videoId: string, { startSec = 0, autoplay = true, preferSabr = true } = {}): Promise<LoadedTrack> {
     const generation = ++this.generation;
+    const isRecovery = this.recovering && this.recoveringVideoId === videoId;
+    if (!isRecovery) {
+      this.recovering = false;
+      this.recoveringVideoId = '';
+    }
     this.loading = true;
+    this.pendingLoadError = null;
     this.consecutiveUmpErrors = { videoId: '', count: 0 };
+    this.stalledBufferedUmp = { videoId: '', bufferedEnd: -1, count: 0 };
+    if (this.botguardRefreshedFor !== videoId) this.botguardRefreshedFor = '';
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
@@ -235,7 +267,9 @@ export class YouTubeEngine {
       for (let attempt = 0; attempt < CLIENT_ATTEMPTS; attempt++) {
         let resolved: ResolvedPlayer;
         try {
-          resolved = await timed('player request', videoId, () => resolvePlayer(yt, videoId, skip, signed));
+          resolved = await timed('player request', videoId, () =>
+            resolvePlayer(yt, videoId, skip, signed, !isRecovery),
+          );
         } catch (error) {
           const poolExhausted =
             skip.size > 0 && error instanceof Error && error.message === 'No YouTube client would play this track';
@@ -272,6 +306,7 @@ export class YouTubeEngine {
           const useSabr = preferSabr || this.shouldPreferSabr(videoId);
           const track = await this.startStream(player, resolved, startSec, autoplay, generation, useSabr);
           this.consecutiveUmpErrors = { videoId: '', count: 0 };
+          this.stalledBufferedUmp = { videoId: '', bufferedEnd: -1, count: 0 };
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -279,6 +314,21 @@ export class YouTubeEngine {
           return track;
         } catch (error) {
           if (error instanceof SupersededError) throw error;
+          if (
+            isAttestationError(error) &&
+            usesWebPo(resolved.client) &&
+            this.botguardRefreshedFor !== videoId
+          ) {
+            this.botguardRefreshedFor = videoId;
+            botguard.invalidate();
+            if (error.data?.[0] === 'Stream attestation required') {
+              trackLog.w(`${resolved.client} attestation refused during load; refreshing BotGuard and retrying`, videoId);
+              lastError = error;
+              attempt -= 1;
+              continue;
+            }
+            trackLog.w(`${resolved.client} stream refused during load; refreshing BotGuard`, videoId);
+          }
           lastError = error;
           skip.add(resolved.client);
           excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
@@ -345,6 +395,8 @@ export class YouTubeEngine {
       prevAdapter?.dispose();
       await player.unload();
       this.direct = null;
+      this.pendingLoadError = null;
+      this.consecutiveUmpErrors = { videoId: '', count: 0 };
       const mode: 'direct' | 'SABR' = direct ? 'direct' : 'SABR';
       this.current = { videoId, client, signed, mode };
 
@@ -595,21 +647,35 @@ export class YouTubeEngine {
       : { label: 'unknown', stats: { codec: null, itag: null, bitrateKbps: null, sampleRateHz: null, channels: null } };
   }
 
-  /** Resolves once the element has data to play, or rejects after the timeout. */
+  /** Resolves once the element has data to play, or rejects early on stream refusal / timeout. */
   private firstAudio(generation: number): Promise<void> {
+    if (this.pendingLoadError) {
+      const error = this.pendingLoadError;
+      this.pendingLoadError = null;
+      return Promise.reject(error);
+    }
     const audio = this.audio;
     if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const done = () => {
+      const cleanup = () => {
         clearTimeout(timer);
         audio.removeEventListener('canplay', done);
+        if (this.abortFirstAudio === fail) this.abortFirstAudio = null;
+      };
+      const done = () => {
+        cleanup();
         if (generation !== this.generation) reject(new SupersededError('Replaced by a newer load'));
         else resolve();
       };
+      const fail = (error: unknown) => {
+        cleanup();
+        reject(error);
+      };
       const timer = setTimeout(() => {
-        audio.removeEventListener('canplay', done);
+        cleanup();
         reject(new Error(`no audio within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`));
       }, FIRST_AUDIO_TIMEOUT_MS);
+      this.abortFirstAudio = fail;
       audio.addEventListener('canplay', done);
     });
   }
@@ -624,29 +690,76 @@ export class YouTubeEngine {
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
     const critical = error.severity === shaka.util.Error.Severity.CRITICAL;
+    if (this.loading) {
+      if (current && isEmptyOrAbortedUmpError(error)) {
+        if (this.consecutiveUmpErrors.videoId !== current.videoId) {
+          this.consecutiveUmpErrors = { videoId: current.videoId, count: 0 };
+        }
+        this.consecutiveUmpErrors.count += 1;
+        if (this.consecutiveUmpErrors.count >= 3) {
+          trackLog.w(`${line} (load failed after ${this.consecutiveUmpErrors.count} empty UMP responses)`, current.videoId);
+          this.pendingLoadError = error;
+          this.abortFirstAudio?.(error);
+          return;
+        }
+        trackLog.d(`${line} (load retry ${this.consecutiveUmpErrors.count}/3)`, current.videoId);
+        return;
+      }
+      if (isRefusal(error) || (critical && !isEmptyOrAbortedUmpError(error))) {
+        trackLog.w(`${line} (failing fast during load)`, current?.videoId ?? null);
+        this.pendingLoadError = error;
+        this.abortFirstAudio?.(error);
+        return;
+      }
+      trackLog.d(line, current?.videoId ?? null);
+      return;
+    }
+
     // Check empty/aborted UMP before critical because Shaka promotes RECOVERABLE 1002 under maxAttempts: 1.
     let escalatedEmptyUmp = false;
-    if (current && !this.loading && isEmptyOrAbortedUmpError(error)) {
+    if (current && isEmptyOrAbortedUmpError(error)) {
       if (bufferedAheadSec(this.audio) >= 2) {
-        trackLog.d(`${line} (pacing while buffered ahead)`, current.videoId);
-        return;
-      }
-      if (this.consecutiveUmpErrors.videoId !== current.videoId) {
-        this.consecutiveUmpErrors = { videoId: current.videoId, count: 0 };
-      }
-      this.consecutiveUmpErrors.count += 1;
-      if (this.consecutiveUmpErrors.count >= 3) {
-        escalatedEmptyUmp = true;
+        const endSec = bufferedEndSec(this.audio);
+        if (
+          this.stalledBufferedUmp.videoId !== current.videoId ||
+          Math.abs(endSec - this.stalledBufferedUmp.bufferedEnd) >= 0.5
+        ) {
+          this.stalledBufferedUmp = { videoId: current.videoId, bufferedEnd: endSec, count: 1 };
+        } else {
+          this.stalledBufferedUmp.count += 1;
+        }
+        if (this.stalledBufferedUmp.count >= STALLED_BUFFERED_UMP_THRESHOLD) {
+          escalatedEmptyUmp = true;
+        } else {
+          trackLog.d(
+            `${line} (pacing while buffered ahead: ${this.stalledBufferedUmp.count}/${STALLED_BUFFERED_UMP_THRESHOLD})`,
+            current.videoId,
+          );
+          return;
+        }
       } else {
-        trackLog.w(`${line} (retrying before failover: ${this.consecutiveUmpErrors.count}/3)`, current.videoId);
-        return;
+        if (this.consecutiveUmpErrors.videoId !== current.videoId) {
+          this.consecutiveUmpErrors = { videoId: current.videoId, count: 0 };
+        }
+        const endSec = bufferedEndSec(this.audio);
+        const sameFrozenWall =
+          this.stalledBufferedUmp.videoId === current.videoId &&
+          Math.abs(endSec - this.stalledBufferedUmp.bufferedEnd) < 0.5;
+        const carriedStalls = sameFrozenWall ? this.stalledBufferedUmp.count : 0;
+        this.consecutiveUmpErrors.count = Math.max(this.consecutiveUmpErrors.count, carriedStalls) + 1;
+        if (this.consecutiveUmpErrors.count >= 3) {
+          escalatedEmptyUmp = true;
+        } else {
+          trackLog.w(`${line} (retrying before failover: ${this.consecutiveUmpErrors.count}/3)`, current.videoId);
+          return;
+        }
       }
     } else if (!critical && !isRefusal(error)) {
       trackLog.d(line, current?.videoId ?? null);
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current || (!critical && !isRefusal(error) && !escalatedEmptyUmp)) return;
+    if (!current || (!critical && !isRefusal(error) && !escalatedEmptyUmp)) return;
 
     // Reset recovery counter when switching tracks; stop instead of infinite retries on the same track.
     if (this.recoveryState.videoId !== current.videoId) {
@@ -662,12 +775,24 @@ export class YouTubeEngine {
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
     this.recovering = true;
+    this.recoveringVideoId = current.videoId;
     this.consecutiveUmpErrors = { videoId: '', count: 0 };
+    this.stalledBufferedUmp = { videoId: '', bufferedEnd: -1, count: 0 };
+    const refreshBotguard =
+      isAttestationShakaError(error) &&
+      usesWebPo(current.client) &&
+      this.botguardRefreshedFor !== current.videoId;
+    const retrySameClientAfterRefresh = refreshBotguard && error.data?.[0] === 'Stream attestation required';
+    if (refreshBotguard) {
+      this.botguardRefreshedFor = current.videoId;
+      botguard.invalidate();
+      trackLog.w(`${current.client} attestation refused mid-stream; refreshing BotGuard`, current.videoId);
+    }
     const switchToSabr = current.mode === 'direct' && isRefusal(error);
     if (switchToSabr) {
       this.markDirectRefused(current.videoId);
       trackLog.w(`${current.client} direct refused mid-stream; switching track to SABR`, current.videoId);
-    } else {
+    } else if (!retrySameClientAfterRefresh) {
       excludeClient(
         current.videoId,
         current.client,
@@ -680,10 +805,12 @@ export class YouTubeEngine {
     this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying, preferSabr: true })
       .then((track) => {
         this.recovering = false;
+        this.recoveringVideoId = '';
         this.onRecovered(track);
       })
       .catch((failure: unknown) => {
         this.recovering = false;
+        this.recoveringVideoId = '';
         if (failure instanceof SupersededError) return;
         void this.stop();
         this.onFatal(current.videoId, formatPlaybackError(failure), failure instanceof UnplayableError);
@@ -693,7 +820,13 @@ export class YouTubeEngine {
   async stop(): Promise<void> {
     this.generation++;
     this.recovering = false;
+    this.recoveringVideoId = '';
+    this.pendingLoadError = null;
     this.consecutiveUmpErrors = { videoId: '', count: 0 };
+    this.stalledBufferedUmp = { videoId: '', bufferedEnd: -1, count: 0 };
+    const abort = this.abortFirstAudio;
+    this.abortFirstAudio = null;
+    abort?.(new SupersededError('Playback stopped'));
     this.current = null;
     this.direct = null;
     const prevAdapter = this.adapter;
@@ -795,6 +928,18 @@ function bufferedAheadSec(audio: HTMLAudioElement): number {
   return 0;
 }
 
+function bufferedEndSec(audio: HTMLAudioElement): number {
+  const now = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  for (let i = 0; i < audio.buffered.length; i++) {
+    const start = audio.buffered.start(i);
+    const end = audio.buffered.end(i);
+    if (now >= start - 0.1 && now <= end) {
+      return end;
+    }
+  }
+  return 0;
+}
+
 function isEmptyOrAbortedUmpError(error: shaka.util.Error): boolean {
   return (
     error.code === shaka.util.Error.Code.HTTP_ERROR &&
@@ -803,12 +948,22 @@ function isEmptyOrAbortedUmpError(error: shaka.util.Error): boolean {
   );
 }
 
+function isAttestationShakaError(error: shaka.util.Error): boolean {
+  return (
+    error.code === shaka.util.Error.Code.HTTP_ERROR &&
+    (error.data?.[0] === 'Server streaming error' || error.data?.[0] === 'Stream attestation required')
+  );
+}
+
+function isAttestationError(error: unknown): error is shaka.util.Error {
+  return error instanceof shaka.util.Error && isAttestationShakaError(error);
+}
+
 /** googlevideo saying no to this client, as opposed to pacing or a network blip. */
 function isRefusal(error: shaka.util.Error): boolean {
   const status = error.data?.[1];
   if (error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && (status === 401 || status === 403)) return true;
-  // The adapter's "Server streaming error": stream protection status 3, a token is required.
-  return error.code === shaka.util.Error.Code.HTTP_ERROR && error.data?.[0] === 'Server streaming error';
+  return isAttestationShakaError(error);
 }
 
 function isRefusalError(error: unknown): boolean {
@@ -839,7 +994,9 @@ export function formatPlaybackError(error: unknown): string {
       return 'Stream timed out';
     }
     if (error.code === shaka.util.Error.Code.HTTP_ERROR) {
-      if (error.data?.[0] === 'Server streaming error') return 'Stream verification failed';
+      if (error.data?.[0] === 'Server streaming error' || error.data?.[0] === 'Stream attestation required') {
+        return 'Stream verification failed';
+      }
       if (error.data?.[0] === 'Empty response with no redirect information') return 'Empty stream response';
       if (error.data?.[0] === 'UMP stream processing was aborted but did not produce a result.') return 'Stream interrupted';
       return 'Stream connection failed';

@@ -2,7 +2,13 @@ import { proxyUrlAsync } from '@/desktop/tauriBridge';
 import { botguard } from '@/playback/youtube/botguard';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { getInnertube, getSignedInnertube } from '@/playback/youtube/innertube';
-import { resolvePlayer, UnplayableError, usesWebPo } from '@/playback/youtube/resolver';
+import {
+  CLIENT_ATTEMPTS,
+  resolvePlayer,
+  UnplayableError,
+  usesWebPo,
+  type PlayerClientName,
+} from '@/playback/youtube/resolver';
 
 /**
  * A picture wider than this is a music video; a square one is YouTube's art
@@ -64,25 +70,39 @@ const MAX_REFUSALS = 2;
 
 /** A deciphered direct URL for the track's best audio (or the same itag, when resuming). */
 async function resolveAudioUrl(videoId: string, itag?: number): Promise<{ url: URL; total: number; itag: number; musicVideo: boolean }> {
-  const { info, client, yt } = await resolveAsPlayerWould(videoId);
-  const audio = (info.streaming_data?.adaptive_formats ?? []).filter(
-    (f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher) && !f.is_drc,
-  );
-  const pick = (mime: string) =>
-    audio.filter((f) => f.mime_type.startsWith(mime)).sort((a, b) => b.bitrate - a.bitrate)[0];
-  const format = (itag !== undefined ? audio.find((f) => f.itag === itag) : undefined) ?? pick('audio/webm') ?? pick('audio/mp4');
-  if (!format) throw new Error('no direct audio URL (SABR only)');
-  if (itag !== undefined && format.itag !== itag) throw new Error('the format changed between requests');
+  const skip = new Set<PlayerClientName>();
+  for (let attempt = 0; attempt < CLIENT_ATTEMPTS; attempt++) {
+    let resolved;
+    try {
+      resolved = await resolveAsPlayerWould(videoId, skip);
+    } catch (error) {
+      if (skip.size > 0) break;
+      throw error;
+    }
+    const { info, client, yt } = resolved;
+    const audio = (info.streaming_data?.adaptive_formats ?? []).filter(
+      (f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher) && !f.is_drc,
+    );
+    const pick = (mime: string) =>
+      audio.filter((f) => f.mime_type.startsWith(mime)).sort((a, b) => b.bitrate - a.bitrate)[0];
+    const format = (itag !== undefined ? audio.find((f) => f.itag === itag) : undefined) ?? pick('audio/webm') ?? pick('audio/mp4');
+    if (!format) {
+      skip.add(client);
+      continue;
+    }
+    if (itag !== undefined && format.itag !== itag) throw new Error('the format changed between requests');
 
-  const url = new URL(await format.decipher(yt.session.player));
-  if (usesWebPo(client)) {
-    const pot = await botguard.mint(videoId);
-    if (pot) url.searchParams.set('pot', pot);
+    const url = new URL(await format.decipher(yt.session.player));
+    if (usesWebPo(client)) {
+      const pot = await botguard.mint(videoId);
+      if (pot) url.searchParams.set('pot', pot);
+    }
+    const pictures = (info.streaming_data?.adaptive_formats ?? []).filter((f) => f.has_video && f.width && f.height);
+    const widest = pictures.sort((a, b) => b.width! * b.height! - a.width! * a.height!)[0];
+    const musicVideo = !!widest && widest.width! / widest.height! >= MIN_VIDEO_ASPECT;
+    return { url, total: format.content_length ?? 0, itag: format.itag, musicVideo };
   }
-  const pictures = (info.streaming_data?.adaptive_formats ?? []).filter((f) => f.has_video && f.width && f.height);
-  const widest = pictures.sort((a, b) => b.width! * b.height! - a.width! * a.height!)[0];
-  const musicVideo = !!widest && widest.width! / widest.height! >= MIN_VIDEO_ASPECT;
-  return { url, total: format.content_length ?? 0, itag: format.itag, musicVideo };
+  throw new Error('no direct audio URL (SABR only)');
 }
 
 /**
@@ -91,11 +111,11 @@ async function resolveAudioUrl(videoId: string, itag?: number): Promise<{ url: U
  * you're not a bot" reads), again as the signed-in user. Without the second
  * step a song that plays fine could never be analysed.
  */
-async function resolveAsPlayerWould(videoId: string) {
+async function resolveAsPlayerWould(videoId: string, skip: ReadonlySet<PlayerClientName> = new Set()) {
   try {
-    return await resolvePlayer(await getInnertube(), videoId);
+    return await resolvePlayer(await getInnertube(), videoId, skip, false, skip.size === 0);
   } catch (error) {
     if (!(error instanceof UnplayableError && error.ageGated) || !ytAuthSnapshot().signedIn) throw error;
-    return resolvePlayer(await getSignedInnertube(), videoId, new Set(), true);
+    return resolvePlayer(await getSignedInnertube(), videoId, skip, true, skip.size === 0);
   }
 }

@@ -2,18 +2,9 @@ import type { ApiResponse, Innertube, YT } from 'youtubei.js/web';
 import { trackLog } from '../trackLog';
 import { botguard } from './botguard';
 
-/**
- * Which identity asks YouTube for a track, in order (prompt §5.2 step 5,
- * following StreamResolver.kt / InnerTubeXResolver.kt).
- *
- * InnerTubeX's automatic catalog leads with VISIONOS, then the TV clients,
- * then WEB_REMIX and the other web clients. Measured from a browser-shaped
- * request (text/plain, Chrome UA, 2026-10-15): VISIONOS, YTMUSIC (YouTube.js's
- * name for WEB_REMIX), WEB and MWEB all answer OK with a SABR URL; TV answers
- * "The page needs to be reloaded" and WEB_EMBEDDED "This video is unavailable",
- * so those two are left out. googlevideo's own SABR example uses VISIONOS.
- */
-export const CLIENT_ORDER = ['VISIONOS', 'ANDROID_VR', 'IOS', 'YTMUSIC', 'WEB', 'MWEB', 'ANDROID'] as const;
+// WebPO-attested web clients lead because mobile/VR clients are capped at 60s on music tracks.
+// VISIONOS stays second to cover non-music videos that YTMUSIC marks unavailable.
+export const CLIENT_ORDER = ['YTMUSIC', 'VISIONOS', 'WEB', 'MWEB', 'ANDROID_VR', 'IOS', 'ANDROID'] as const;
 export type PlayerClientName = (typeof CLIENT_ORDER)[number];
 
 /**
@@ -216,13 +207,14 @@ export async function resolvePlayer(
   videoId: string,
   skip: ReadonlySet<PlayerClientName> = new Set(),
   signed = false,
+  allowResetExclusions = true,
 ): Promise<ResolvedPlayer> {
   const known = knownVerdict(videoId, signed);
   if (known) throw new UnplayableError(known.reason, known.ageGated);
 
   const { Utils, YT } = await import('youtubei.js/web');
   let eligible = clientsFor(videoId, signed).filter((c) => !skip.has(c));
-  if (eligible.length === 0 && skip.size === 0) {
+  if (eligible.length === 0 && skip.size === 0 && allowResetExclusions) {
     // Allow manual retries to re-probe clients whose transient exclusions have accumulated.
     excluded.delete(keyOf(videoId, signed));
     eligible = clientsFor(videoId, signed);

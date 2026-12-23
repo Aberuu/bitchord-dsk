@@ -11,6 +11,7 @@ import {
 } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { queryClient } from '@/lib/queryClient';
+import { botguard } from '@/playback/youtube/botguard';
 import { registerCastHooks } from './castController';
 import { useCast } from './castStore';
 import { desktopApi, initDesktopBootstrap, isTauriDesktop } from './tauriBridge';
@@ -71,6 +72,8 @@ export function useDesktopIntegrations(): void {
         if (info.windowStartupMode) {
           useUi.getState().syncWindowStartupModeFromDesktop(info.windowStartupMode);
         }
+        // Pre-warm BotGuard on desktop boot so the first track mints a WebPO token immediately.
+        void botguard.init().catch(() => {});
       }
     });
     void desktopApi

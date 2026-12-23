@@ -387,6 +387,29 @@ describe('player playback reliability', () => {
     expect(engineLoadMock).not.toHaveBeenCalled();
   });
 
+  it('recovers when stalled fires while status stays playing and currentTime freezes for 12s', async () => {
+    const s1 = makeTrack('stall-playing-1', 'Silent Freeze', 240);
+    engineLoadMock.mockImplementation(async (audio: HTMLAudioElement, videoId: string, opts?: { startSec?: number }) => {
+      setMediaProp(audio, 'duration', 240);
+      audio.currentTime = opts?.startSec ?? 0;
+      await audio.play();
+      return makeLoaded(videoId, 240);
+    });
+
+    usePlayer.getState().playTracks([s1], 0, { title: 'Test', type: 'other' });
+    await vi.advanceTimersByTimeAsync(100);
+    const audio = getAudio()!;
+    engineLoadMock.mockClear();
+
+    audio.currentTime = 59;
+    audio.dispatchEvent(new Event('stalled'));
+    expect(usePlayer.getState().status).toBe('playing');
+
+    await vi.advanceTimersByTimeAsync(12_100);
+    expect(engineLoadMock).toHaveBeenCalledTimes(1);
+    expect(engineLoadMock).toHaveBeenCalledWith(audio, 'stall-playing-1', { startSec: 59, autoplay: true });
+  });
+
   it('guards crossfade against early startup, non-YouTube next tracks, and paused incoming deck', async () => {
     const s1 = makeTrack('cf-1', 'CF One', 200);
     const localNext = makeTrack('local:song-2', 'Local Next', 200);

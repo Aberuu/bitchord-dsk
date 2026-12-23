@@ -1,7 +1,19 @@
-import { describe, expect, it } from 'vitest';
-import { isTauriDesktop, proxyUrl, shouldProxyUrl } from './tauriBridge';
+import { BridgeCallError } from '@bitchord/shared/bridge';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const invokeMock = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+import { createTauriBridge, isTauriDesktop, proxyUrl, shouldProxyUrl } from './tauriBridge';
 
 describe('desktop tauriBridge helpers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    invokeMock.mockReset();
+  });
+
   it('identifies YouTube and googlevideo endpoints for proxying', () => {
     expect(shouldProxyUrl('https://music.youtube.com/youtubei/v1/browse')).toBe(true);
     expect(shouldProxyUrl('https://www.youtube.com/youtubei/v1/player')).toBe(true);
@@ -19,5 +31,29 @@ describe('desktop tauriBridge helpers', () => {
     expect(isTauriDesktop()).toBe(false);
     const url = 'https://music.youtube.com/youtubei/v1/browse';
     expect(proxyUrl(url)).toBe(url);
+  });
+
+  it('rejects createTauriBridge().call() with timeout or AbortError when options expire', async () => {
+    vi.useFakeTimers();
+    invokeMock.mockReturnValue(new Promise(() => {}));
+    const bridge = createTauriBridge();
+
+    const timeoutPromise = bridge.call('ping', {}, { timeoutMs: 500 });
+    const assertion = expect(timeoutPromise).rejects.toSatisfy(
+      (err: unknown) => err instanceof BridgeCallError && err.code === 'timeout',
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    await assertion;
+
+    const controller = new AbortController();
+    const abortPromise = bridge.call('ping', {}, { signal: controller.signal });
+    controller.abort();
+    await expect(abortPromise).rejects.toMatchObject({ name: 'AbortError' });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(bridge.call('ping', {}, { signal: preAborted.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
   });
 });

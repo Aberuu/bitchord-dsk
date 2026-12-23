@@ -1,14 +1,8 @@
 // BotGuard and WebPO tokens, ported from googlevideo's sabr-shaka-example
 // (src/BotguardService.ts) and Kira, https://github.com/LuanRT, MIT License.
 //
-// BotGuard runs in the page because the user's real browser is where it
-// expects to run (prompt §5.1). Create is a plain fetch: www.youtube.com/api/jnn
-// allows cross-origin requests on its own. GenerateIT goes through the
-// extension so it carries YouTube's Origin: an integrity token minted for
-// another origin is accepted by nothing (measured: every stream, SABR or
-// direct, was cut off at ~70s, googlevideo's limit for an unattested session).
-// Kira sends GenerateIT through its extension too; Android runs BotGuard in a
-// WebView on youtube.com.
+// Desktop Create goes through the Rust bridge without Origin/Referer so tauri.localhost
+// does not degrade the token at 60s; GenerateIT always sends YouTube's Origin via bridge.
 
 import type { BotGuardClient } from 'bgutils-js/botguard';
 import type { IBotguardClientSideBgChallenge, WebPoSignalOutput } from 'bgutils-js/shared-types';
@@ -22,12 +16,15 @@ const REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
 const RENEW_MARGIN_MS = 10 * 60_000;
 /** Only if GenerateIT ever omits the lifetime; a conservative guess, not a measured value. */
 const DEFAULT_TTL_MS = 60 * 60_000;
+const JNN_TIMEOUT_MS = 15_000;
+const MAX_CACHED_TOKENS = 256;
 
 class BotguardService {
   private client?: BotGuardClient;
   private challenge?: IBotguardClientSideBgChallenge;
   private minter?: WebPoMinter;
   private expiresAt = 0;
+  private generation = 0;
   private initializing: Promise<void> | null = null;
   /** Minted tokens by content binding (the videoId): one BotGuard run serves a track's whole session. */
   private tokens = new Map<string, string>();
@@ -35,13 +32,26 @@ class BotguardService {
   /** Starts BotGuard if it isn't running or its integrity token is about to lapse. Safe to call often. */
   init(): Promise<void> {
     if (this.minter && Date.now() < this.expiresAt - RENEW_MARGIN_MS) return Promise.resolve();
-    this.initializing ??= timed('BotGuard init', null, () => this.setup()).finally(() => {
-      this.initializing = null;
-    });
+    if (!this.initializing) {
+      const gen = this.generation;
+      const run = timed('BotGuard init', null, () => this.setup(gen)).finally(() => {
+        if (this.initializing === run) this.initializing = null;
+      });
+      this.initializing = run;
+    }
     return this.initializing;
   }
 
-  private async setup(): Promise<void> {
+  /** Forces the next mint to fetch a fresh integrity token and discard cached tokens. */
+  invalidate(): void {
+    this.generation += 1;
+    this.expiresAt = 0;
+    this.initializing = null;
+    this.tokens.clear();
+    this.dispose();
+  }
+
+  private async setup(gen: number): Promise<void> {
     this.dispose();
     const bridge = getBridge();
     if (!bridge) throw new Error('BotGuard needs the extension to request an integrity token');
@@ -50,6 +60,7 @@ class BotguardService {
       import('bgutils-js/botguard'),
       import('bgutils-js/webpo'),
     ]);
+    if (gen !== this.generation) return;
     const headers = {
       'content-type': 'application/json+protobuf',
       'x-goog-api-key': GOOG_API_KEY,
@@ -58,27 +69,54 @@ class BotguardService {
 
     const createUrl = buildURL('Create', true);
     const createBody = JSON.stringify([REQUEST_KEY]);
-    let rawChallenge: Record<string, unknown>;
-    try {
-      const challengeResponse = await fetch(createUrl, {
-        method: 'POST',
-        headers,
-        body: createBody,
-      });
-      if (!challengeResponse.ok) throw new Error(`Create answered ${challengeResponse.status}`);
-      rawChallenge = (await challengeResponse.json()) as Record<string, unknown>;
-    } catch (directError) {
-      // Fallback via bridge when WebView2 cannot reach api/jnn directly.
-      trackLog.w(`BotGuard Create direct fetch failed (${String(directError)}); trying bridge`);
-      const bridged = await bridge.call('yt.fetch', {
-        url: createUrl,
-        method: 'POST',
-        headers,
-        body: createBody,
-      });
+    const fetchCreateDirect = async (): Promise<Record<string, unknown>> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), JNN_TIMEOUT_MS);
+      try {
+        const challengeResponse = await fetch(createUrl, {
+          method: 'POST',
+          headers,
+          body: createBody,
+          signal: controller.signal,
+        });
+        if (!challengeResponse.ok) throw new Error(`Create answered ${challengeResponse.status}`);
+        return (await challengeResponse.json()) as Record<string, unknown>;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const fetchCreateViaBridge = async (): Promise<Record<string, unknown>> => {
+      const bridged = await bridge.call(
+        'yt.fetch',
+        {
+          url: createUrl,
+          method: 'POST',
+          headers,
+          body: createBody,
+        },
+        { timeoutMs: JNN_TIMEOUT_MS },
+      );
       if (bridged.status !== 200) throw new Error(`Create answered ${bridged.status}`);
-      rawChallenge = JSON.parse(bridged.body) as Record<string, unknown>;
+      return JSON.parse(bridged.body) as Record<string, unknown>;
+    };
+
+    let rawChallenge: Record<string, unknown>;
+    if (bridge.transport === 'tauri') {
+      try {
+        rawChallenge = await fetchCreateViaBridge();
+      } catch (bridgeError) {
+        trackLog.w(`BotGuard Create bridge fetch failed (${String(bridgeError)}); trying direct fetch`);
+        rawChallenge = await fetchCreateDirect();
+      }
+    } else {
+      try {
+        rawChallenge = await fetchCreateDirect();
+      } catch (directError) {
+        trackLog.w(`BotGuard Create direct fetch failed (${String(directError)}); trying bridge`);
+        rawChallenge = await fetchCreateViaBridge();
+      }
     }
+    if (gen !== this.generation) return;
     const challenge = parseChallengeData(rawChallenge);
     if (!challenge) throw new Error('BotGuard returned no challenge');
     this.challenge = challenge;
@@ -93,25 +131,38 @@ class BotguardService {
       document.head.appendChild(script);
     }
 
-    this.client = await BotGuardClient.create({
+    const client = await BotGuardClient.create({
       globalObject: globalThis,
       globalName: challenge.globalName,
       program: challenge.program,
     });
+    if (gen !== this.generation) {
+      client.shutdown();
+      return;
+    }
+    this.client = client;
 
     const webPoSignalOutput: WebPoSignalOutput = [];
-    const botguardResponse = await this.client.snapshot({ webPoSignalOutput });
-    const integrityResponse = await bridge.call('yt.fetch', {
-      url: buildURL('GenerateIT', true),
-      method: 'POST',
-      headers,
-      body: JSON.stringify([REQUEST_KEY, botguardResponse]),
-    });
+    const botguardResponse = await client.snapshot({ webPoSignalOutput });
+    if (gen !== this.generation) return;
+    const integrityResponse = await bridge.call(
+      'yt.fetch',
+      {
+        url: buildURL('GenerateIT', true),
+        method: 'POST',
+        headers,
+        body: JSON.stringify([REQUEST_KEY, botguardResponse]),
+      },
+      { timeoutMs: JNN_TIMEOUT_MS },
+    );
+    if (gen !== this.generation) return;
     if (integrityResponse.status !== 200) throw new Error(`GenerateIT answered ${integrityResponse.status}`);
     const [integrityToken, ttlSeconds] = JSON.parse(integrityResponse.body) as [string?, number?];
     if (!integrityToken) throw new Error(`No integrity token (interpreter ${challenge.interpreterHash})`);
 
-    this.minter = await WebPoMinter.create({ integrityToken }, webPoSignalOutput);
+    const minter = await WebPoMinter.create({ integrityToken }, webPoSignalOutput);
+    if (gen !== this.generation) return;
+    this.minter = minter;
     this.expiresAt = Date.now() + (typeof ttlSeconds === 'number' ? ttlSeconds * 1000 : DEFAULT_TTL_MS);
     this.tokens.clear();
     trackLog.i(`BotGuard ready; integrity token valid for ${Math.round((this.expiresAt - Date.now()) / 60_000)} min`);
@@ -135,10 +186,14 @@ class BotguardService {
     if (known && Date.now() < this.expiresAt - RENEW_MARGIN_MS) return known;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        if (attempt > 0) this.expiresAt = 0; // force a fresh BotGuard
+        if (attempt > 0) this.invalidate();
         await this.init();
-        if (!this.minter) return undefined;
+        if (!this.minter) throw new Error('BotGuard minter unavailable after init');
         const token = await this.minter.mintAsWebsafeString(contentBinding);
+        if (this.tokens.size >= MAX_CACHED_TOKENS) {
+          const oldest = this.tokens.keys().next().value;
+          if (oldest !== undefined) this.tokens.delete(oldest);
+        }
         this.tokens.set(contentBinding, token);
         trackLog.d('WebPO token minted', contentBinding);
         return token;

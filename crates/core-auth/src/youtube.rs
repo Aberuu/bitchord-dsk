@@ -17,6 +17,8 @@ const SIGNING_COOKIES: &[&str] = &["SAPISID", "__Secure-3PAPISID", "__Secure-1PA
 const WEB_REMIX_VERSION: &str = "1.20251006.03.00";
 const MAX_LOGINS: usize = 10;
 const ACCOUNTS_TTL: Duration = Duration::from_secs(10 * 60);
+const JNN_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+const SIGNED_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const IDENTITY_HEADERS: &[&str] = &[
     "authorization",
     "cookie",
@@ -263,24 +265,16 @@ impl YouTubeAuthService {
             ));
         }
 
-        let mut headers = HeaderMap::new();
-        if let Some(raw) = &params.headers {
-            for (k, v) in raw {
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(v),
-                ) {
-                    headers.insert(name, val);
-                }
-            }
-        }
-        headers.insert("origin", HeaderValue::from_static("https://www.youtube.com"));
-        headers.insert("referer", HeaderValue::from_static("https://www.youtube.com/"));
+        let headers = build_jnn_headers(&parsed, params.headers.as_ref());
 
         let method = reqwest::Method::from_bytes(
             params.method.as_deref().unwrap_or("GET").as_bytes(),
         )?;
-        let mut req = self.http.request(method, &params.url).headers(headers);
+        let mut req = self
+            .http
+            .request(method, &params.url)
+            .timeout(JNN_FETCH_TIMEOUT)
+            .headers(headers);
         if let Some(body) = decode_request_body(params.body.as_deref(), params.body_encoding.as_deref())? {
             req = req.body(body);
         }
@@ -405,7 +399,11 @@ impl YouTubeAuthService {
         }
 
         let req_method = reqwest::Method::from_bytes(method.as_bytes())?;
-        let mut req = self.http.request(req_method, url).headers(headers);
+        let mut req = self
+            .http
+            .request(req_method, url)
+            .timeout(SIGNED_FETCH_TIMEOUT)
+            .headers(headers);
         if let Some(bytes) = body {
             req = req.body(bytes);
         }
@@ -563,6 +561,30 @@ impl YouTubeAuthService {
             at: Instant::now(),
         }
     }
+}
+
+fn build_jnn_headers(parsed: &Url, raw: Option<&HashMap<String, String>>) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    // Create must omit Origin/Referer so BotGuard does not bind the VM challenge to youtube.com.
+    let is_create = parsed.path().ends_with("/Create");
+    if let Some(raw) = raw {
+        for (k, v) in raw {
+            if is_create && matches!(k.to_ascii_lowercase().as_str(), "origin" | "referer") {
+                continue;
+            }
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                headers.insert(name, val);
+            }
+        }
+    }
+    if !is_create {
+        headers.insert("origin", HeaderValue::from_static("https://www.youtube.com"));
+        headers.insert("referer", HeaderValue::from_static("https://www.youtube.com/"));
+    }
+    headers
 }
 
 pub fn extract_signing_secret(cookie_header: &str) -> Option<String> {
@@ -804,5 +826,30 @@ mod tests {
         assert_eq!(extract_signing_secret(header).as_deref(), Some("plain"));
         let secure_only = "SID=1; __Secure-3PAPISID=three";
         assert_eq!(extract_signing_secret(secure_only).as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn jnn_headers_omit_origin_on_create_and_set_youtube_on_generate_it() {
+        let mut caller = HashMap::new();
+        caller.insert("content-type".into(), "application/json+protobuf".into());
+        caller.insert("Origin".into(), "http://tauri.localhost".into());
+        caller.insert("Referer".into(), "http://tauri.localhost/".into());
+
+        let create_url = Url::parse("https://www.youtube.com/api/jnn/v1/Create").unwrap();
+        let create_headers = build_jnn_headers(&create_url, Some(&caller));
+        assert!(create_headers.get("origin").is_none());
+        assert!(create_headers.get("referer").is_none());
+        assert_eq!(
+            create_headers.get("content-type").unwrap(),
+            "application/json+protobuf"
+        );
+
+        let gen_url = Url::parse("https://www.youtube.com/api/jnn/v1/GenerateIT").unwrap();
+        let gen_headers = build_jnn_headers(&gen_url, Some(&caller));
+        assert_eq!(gen_headers.get("origin").unwrap(), "https://www.youtube.com");
+        assert_eq!(
+            gen_headers.get("referer").unwrap(),
+            "https://www.youtube.com/"
+        );
     }
 }

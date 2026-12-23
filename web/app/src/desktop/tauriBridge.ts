@@ -644,8 +644,40 @@ export async function proxyUrlAsync(raw: string): Promise<string> {
 export function createTauriBridge(): Bridge {
   return {
     transport: 'tauri',
-    async call<M extends BridgeMethod>(method: M, params: ParamsOf<M>, _options?: CallOptions): Promise<ResultOf<M>> {
-      const reply = await invoke<BridgeInvokeResult>('bridge_call', { method, params });
+    async call<M extends BridgeMethod>(method: M, params: ParamsOf<M>, options?: CallOptions): Promise<ResultOf<M>> {
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        throw new DOMException('Desktop bridge call aborted', 'AbortError');
+      }
+      const invokePromise = invoke<BridgeInvokeResult>('bridge_call', { method, params });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      const races: Promise<BridgeInvokeResult>[] = [invokePromise];
+      if (options?.timeoutMs && options.timeoutMs > 0) {
+        races.push(
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new BridgeCallError('timeout', `Desktop bridge ${method} timed out`)),
+              options.timeoutMs,
+            );
+          }),
+        );
+      }
+      if (signal) {
+        races.push(
+          new Promise<never>((_, reject) => {
+            onAbort = () => reject(new DOMException('Desktop bridge call aborted', 'AbortError'));
+            signal.addEventListener('abort', onAbort, { once: true });
+          }),
+        );
+      }
+      let reply: BridgeInvokeResult;
+      try {
+        reply = await Promise.race(races);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      }
       if (reply.ok) return reply.result as ResultOf<M>;
       throw new BridgeCallError(reply.errorCode ?? 'internal', reply.errorMessage ?? 'Desktop bridge call failed');
     },

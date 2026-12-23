@@ -11,12 +11,31 @@
 import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { proxyUrl } from '@/desktop/tauriBridge';
 
-import { FormatKeyUtils, type CacheManager, type RequestMetadataManager, isGoogleVideoURL } from 'googlevideo/utils';
+import {
+  FormatKeyUtils,
+  concatenateChunks,
+  type CacheManager,
+  type RequestMetadataManager,
+  isGoogleVideoURL,
+} from 'googlevideo/utils';
+import { CompositeBuffer } from 'googlevideo/ump';
+import {
+  FormatInitializationMetadata,
+  MediaHeader,
+  NextRequestPolicy,
+  ReloadPlaybackContext,
+  SabrContextSendingPolicy,
+  SabrContextUpdate,
+  SabrError,
+  SabrRedirect,
+  SnackbarMessage,
+  StreamProtectionStatus,
+  UMPPartId,
+} from 'googlevideo/protos';
 
-import type { SabrFormat } from 'googlevideo/shared-types';
+import type { Part, SabrFormat } from 'googlevideo/shared-types';
 
 import {
-  SabrUmpProcessor,
   type RequestFilter,
   type ResponseFilter,
   type SabrPlayerAdapter,
@@ -84,6 +103,292 @@ export function resolveUpstreamResponseUri(originalUri: string, responseUrl?: st
     return responseUrl;
   } catch {
     return originalUri;
+  }
+}
+
+interface UmpSegmentState {
+  headerId: number;
+  mediaHeader: MediaHeader;
+  bufferedChunks: Uint8Array[];
+  lastChunkSize: number;
+}
+
+// Stops parsing media headers after MEDIA_END so trailing segments cannot overwrite
+// streamInfo.mediaHeader, enforces init-vs-media matching, and preserves partial UMP frames across chunks.
+export class SafeSabrUmpProcessor {
+  private buffer?: CompositeBuffer;
+  private formatInitMetadata: FormatInitializationMetadata[] = [];
+  private desiredHeaderId?: number;
+  private partialSegments = new Map<number, UmpSegmentState>();
+  private completed = false;
+  private terminalResult?: UmpProcessingResult;
+
+  constructor(
+    private readonly requestMetadata: SabrRequestMetadata,
+    private readonly cacheManager?: CacheManager,
+  ) {}
+
+  public processChunk(value: Uint8Array): UmpProcessingResult | undefined {
+    const chunk = this.buffer ?? new CompositeBuffer();
+    if (value.byteLength > 0) chunk.append(value);
+    this.buffer = chunk;
+
+    this.drainCompleteParts();
+
+    if (this.terminalResult) {
+      this.buffer = undefined;
+      return this.terminalResult;
+    }
+    if (this.buffer && this.buffer.getLength() === 0) {
+      this.buffer = undefined;
+    }
+    return undefined;
+  }
+
+  private drainCompleteParts(): void {
+    while (this.buffer && this.buffer.getLength() > 0) {
+      const [partType, afterType] = this.readVarInt(this.buffer, 0);
+      if (partType < 0) return;
+      const [partSize, headerLen] = this.readVarInt(this.buffer, afterType);
+      if (partSize < 0) return;
+      if (!this.buffer.canReadBytes(headerLen, partSize)) return;
+
+      const afterHeader = this.buffer.split(headerLen).remainingBuffer;
+      const splitResult = afterHeader.split(partSize);
+      this.buffer = splitResult.remainingBuffer;
+
+      const partResult = this.handlePart({
+        type: partType,
+        size: partSize,
+        data: splitResult.extractedBuffer,
+      });
+      if (partResult && !this.terminalResult) {
+        this.terminalResult = partResult;
+        this.completed = true;
+        this.desiredHeaderId = undefined;
+        this.partialSegments.clear();
+      }
+    }
+  }
+
+  private readVarInt(buf: CompositeBuffer, offset: number): [number, number] {
+    if (!buf.canReadBytes(offset, 1)) return [-1, offset];
+    const first = buf.getUint8(offset);
+    const len = first < 128 ? 1 : first < 192 ? 2 : first < 224 ? 3 : first < 240 ? 4 : 5;
+    if (!buf.canReadBytes(offset, len)) return [-1, offset];
+
+    switch (len) {
+      case 1:
+        return [first, offset + 1];
+      case 2: {
+        const b1 = buf.getUint8(offset + 1);
+        return [(first & 0x3f) + 64 * b1, offset + 2];
+      }
+      case 3: {
+        const b1 = buf.getUint8(offset + 1);
+        const b2 = buf.getUint8(offset + 2);
+        return [(first & 0x1f) + 32 * (b1 + 256 * b2), offset + 3];
+      }
+      case 4: {
+        const b1 = buf.getUint8(offset + 1);
+        const b2 = buf.getUint8(offset + 2);
+        const b3 = buf.getUint8(offset + 3);
+        return [(first & 0x0f) + 16 * (b1 + 256 * (b2 + 256 * b3)), offset + 4];
+      }
+      default: {
+        const b0 = buf.getUint8(offset + 1);
+        const b1 = buf.getUint8(offset + 2);
+        const b2 = buf.getUint8(offset + 3);
+        const b3 = buf.getUint8(offset + 4);
+        return [(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0, offset + 5];
+      }
+    }
+  }
+
+  public getSegmentInfo(): UmpSegmentState | undefined {
+    return this.desiredHeaderId !== undefined ? this.partialSegments.get(this.desiredHeaderId) : undefined;
+  }
+
+  private decodePart<T>(part: Part, decoder: { decode(input: Uint8Array): T }): T | undefined {
+    if (!part.data.chunks.length) return undefined;
+    try {
+      return decoder.decode(concatenateChunks(part.data.chunks));
+    } catch {
+      return undefined;
+    }
+  }
+
+  private handlePart(part: Part): UmpProcessingResult | undefined {
+    switch (part.type) {
+      case UMPPartId.FORMAT_INITIALIZATION_METADATA: {
+        const meta = this.decodePart(part, FormatInitializationMetadata);
+        if (meta) this.formatInitMetadata.push(meta);
+        return undefined;
+      }
+      case UMPPartId.NEXT_REQUEST_POLICY: {
+        const nextRequestPolicy = this.decodePart(part, NextRequestPolicy);
+        if (nextRequestPolicy) {
+          this.requestMetadata.streamInfo = { ...this.requestMetadata.streamInfo, nextRequestPolicy };
+        }
+        return undefined;
+      }
+      case UMPPartId.SABR_ERROR: {
+        const sabrError = this.decodePart(part, SabrError);
+        this.requestMetadata.error = { sabrError };
+        return this.completed ? undefined : { done: true };
+      }
+      case UMPPartId.SABR_REDIRECT: {
+        const redirect = this.decodePart(part, SabrRedirect);
+        if (redirect) {
+          this.requestMetadata.streamInfo = { ...this.requestMetadata.streamInfo, redirect };
+          if (!this.completed && this.requestMetadata.isUMP && !this.requestMetadata.isSABR) {
+            return { done: true };
+          }
+        }
+        return undefined;
+      }
+      case UMPPartId.SABR_CONTEXT_UPDATE: {
+        const sabrContextUpdate = this.decodePart(part, SabrContextUpdate);
+        if (sabrContextUpdate) {
+          this.requestMetadata.streamInfo = { ...this.requestMetadata.streamInfo, sabrContextUpdate };
+        }
+        return undefined;
+      }
+      case UMPPartId.SABR_CONTEXT_SENDING_POLICY: {
+        const sabrContextSendingPolicy = this.decodePart(part, SabrContextSendingPolicy);
+        if (sabrContextSendingPolicy) {
+          this.requestMetadata.streamInfo = { ...this.requestMetadata.streamInfo, sabrContextSendingPolicy };
+        }
+        return undefined;
+      }
+      case UMPPartId.SNACKBAR_MESSAGE: {
+        const snackbarMessage = this.decodePart(part, SnackbarMessage);
+        if (snackbarMessage) {
+          this.requestMetadata.streamInfo = { ...this.requestMetadata.streamInfo, snackbarMessage };
+        }
+        return undefined;
+      }
+      case UMPPartId.STREAM_PROTECTION_STATUS: {
+        const streamProtectionStatus = this.decodePart(part, StreamProtectionStatus);
+        if (streamProtectionStatus) {
+          this.requestMetadata.streamInfo = { ...this.requestMetadata.streamInfo, streamProtectionStatus };
+          if (!this.completed && streamProtectionStatus.status === 3) {
+            return { done: true };
+          }
+        }
+        return undefined;
+      }
+      case UMPPartId.RELOAD_PLAYER_RESPONSE: {
+        const reloadPlaybackContext = this.decodePart(part, ReloadPlaybackContext);
+        if (reloadPlaybackContext) {
+          this.requestMetadata.streamInfo = { ...this.requestMetadata.streamInfo, reloadPlaybackContext };
+          if (!this.completed) return { done: true };
+        }
+        return undefined;
+      }
+      case UMPPartId.MEDIA_HEADER:
+        return this.handleMediaHeader(part);
+      case UMPPartId.MEDIA:
+        return this.handleMedia(part);
+      case UMPPartId.MEDIA_END:
+        return this.handleMediaEnd(part);
+      default:
+        return undefined;
+    }
+  }
+
+  private handleMediaHeader(part: Part): undefined {
+    if (this.completed) return undefined;
+    const mediaHeader = this.decodePart(part, MediaHeader);
+    if (!mediaHeader || mediaHeader.headerId === undefined) return undefined;
+
+    const targetFormatKey = FormatKeyUtils.fromFormat(this.requestMetadata.format);
+    const segmentFormatKey = FormatKeyUtils.fromMediaHeader(mediaHeader);
+    if (this.requestMetadata.isSABR && segmentFormatKey !== targetFormatKey) {
+      return undefined;
+    }
+
+    const isInitSeg = Boolean(mediaHeader.isInitSeg);
+    const matchesKind =
+      !this.requestMetadata.isSABR ||
+      this.requestMetadata.isInit === undefined ||
+      isInitSeg === Boolean(this.requestMetadata.isInit);
+
+    const segmentObj: UmpSegmentState = {
+      headerId: mediaHeader.headerId,
+      mediaHeader,
+      bufferedChunks: [],
+      lastChunkSize: 0,
+    };
+
+    if (matchesKind) {
+      if (this.desiredHeaderId === undefined) {
+        this.desiredHeaderId = mediaHeader.headerId;
+      }
+      if (this.desiredHeaderId === mediaHeader.headerId) {
+        this.partialSegments.set(mediaHeader.headerId, segmentObj);
+      }
+    } else if (isInitSeg && !this.requestMetadata.isInit && this.cacheManager && this.requestMetadata.format) {
+      // Cache unsolicited init headers that precede media segments without returning them as audio.
+      this.partialSegments.set(mediaHeader.headerId, segmentObj);
+    }
+    return undefined;
+  }
+
+  private handleMedia(part: Part): undefined {
+    if (this.completed || !part.data.canReadBytes(0, 1)) return undefined;
+    const headerId = part.data.getUint8(0);
+    const segment = this.partialSegments.get(headerId);
+    if (!segment) return undefined;
+    const buffer = part.data.split(1).remainingBuffer;
+    segment.lastChunkSize = buffer.getLength();
+    for (const chunk of buffer.chunks) {
+      segment.bufferedChunks.push(chunk);
+    }
+    return undefined;
+  }
+
+  private handleMediaEnd(part: Part): UmpProcessingResult | undefined {
+    if (this.completed || !part.data.canReadBytes(0, 1)) return undefined;
+    const headerId = part.data.getUint8(0);
+    const segment = this.partialSegments.get(headerId);
+    if (!segment) return undefined;
+    this.partialSegments.delete(headerId);
+
+    if (segment.headerId !== this.desiredHeaderId) {
+      if (segment.mediaHeader.isInitSeg && this.cacheManager && this.requestMetadata.format) {
+        const initBytes = concatenateChunks(segment.bufferedChunks);
+        this.cacheManager.setInitSegment(
+          FormatKeyUtils.createSegmentCacheKey(segment.mediaHeader, this.requestMetadata.format),
+          initBytes,
+        );
+      }
+      return undefined;
+    }
+
+    const segmentData = concatenateChunks(segment.bufferedChunks);
+    this.requestMetadata.streamInfo = {
+      ...this.requestMetadata.streamInfo,
+      formatInitMetadata: this.formatInitMetadata,
+      mediaHeader: segment.mediaHeader,
+    };
+
+    if (this.requestMetadata.isInit && this.requestMetadata.byteRange && this.requestMetadata.format) {
+      if (this.cacheManager) {
+        this.cacheManager.setInitSegment(
+          FormatKeyUtils.createSegmentCacheKey(segment.mediaHeader, this.requestMetadata.format),
+          segmentData,
+        );
+      }
+      return {
+        data: segmentData.slice(this.requestMetadata.byteRange.start, this.requestMetadata.byteRange.end + 1),
+        done: true,
+      };
+    }
+    return {
+      data: segmentData,
+      done: true,
+    };
   }
 }
 
@@ -265,13 +570,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   ): Promise<shaka.extern.Response> {
     let lastTime = Date.now();
 
-    const sabrUmpReader = new SabrUmpProcessor(requestMetadata, this.cacheManager);
-
-    const checkResultIntegrity = (result: UmpProcessingResult) => {
-      if (!result.data && ((!!requestMetadata.error || requestMetadata.streamInfo?.streamProtectionStatus?.status === 3) && !requestMetadata.streamInfo?.sabrContextUpdate)) {
-        throw createRecoverableError('Server streaming error', requestMetadata);
-      }
-    };
+    const sabrUmpReader = new SafeSabrUmpProcessor(requestMetadata, this.cacheManager);
 
     const shouldReturnEmptyResponse = () => {
       const ctxUpdate = requestMetadata.streamInfo?.sabrContextUpdate;
@@ -286,6 +585,29 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       );
     };
 
+    const createEmptyOrProtectionError = (): shaka.util.Error => {
+      const protectionStatus = requestMetadata.streamInfo?.streamProtectionStatus?.status;
+      if (requestMetadata.error || protectionStatus === 3) {
+        return createRecoverableError('Server streaming error', requestMetadata);
+      }
+      if (protectionStatus === 2) {
+        return createRecoverableError('Stream attestation required', requestMetadata);
+      }
+      return createRecoverableError('Empty response with no redirect information', requestMetadata);
+    };
+
+    const checkResultIntegrity = (result: UmpProcessingResult) => {
+      if (!result.data && !shouldReturnEmptyResponse()) {
+        const protectionStatus = requestMetadata.streamInfo?.streamProtectionStatus?.status;
+        if (requestMetadata.error || protectionStatus === 3) {
+          throw createRecoverableError('Server streaming error', requestMetadata);
+        }
+        if (protectionStatus === 2) {
+          throw createRecoverableError('Stream attestation required', requestMetadata);
+        }
+      }
+    };
+
     // Fetch returning a ReadableStream response body is not currently
     // supported by all browsers.
     // Browser compatibility:
@@ -298,7 +620,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
 
       progressUpdated(currentTime - lastTime, arrayBuffer.byteLength, 0);
 
-      const result = await sabrUmpReader.processChunk(new Uint8Array(arrayBuffer));
+      const result = sabrUmpReader.processChunk(new Uint8Array(arrayBuffer));
 
       if (result) {
         checkResultIntegrity(result);
@@ -309,7 +631,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         return this.createShakaResponse({ uri, request, requestType, response, arrayBuffer: undefined });
       }
 
-      throw createRecoverableError('Empty response with no redirect information', requestMetadata);
+      throw createEmptyOrProtectionError();
     } else {
       const reader = response.body.getReader();
 
@@ -334,10 +656,12 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
           if (shouldReturnEmptyResponse()) {
             return this.createShakaResponse({ uri, request, requestType, response, arrayBuffer: undefined });
           }
-          throw createRecoverableError('Empty response with no redirect information', requestMetadata);
+          throw createEmptyOrProtectionError();
         }
 
-        const result = await sabrUmpReader.processChunk(value);
+        if (!value) continue;
+
+        const result = sabrUmpReader.processChunk(value);
 
         const segmentInfo = sabrUmpReader.getSegmentInfo();
 

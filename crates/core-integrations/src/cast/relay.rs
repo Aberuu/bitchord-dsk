@@ -387,6 +387,63 @@ async fn serve_local_file(
     resp
 }
 
+fn apply_googlevideo_headers(target: &Url, forward: &mut reqwest::header::HeaderMap) {
+    let host = target.host_str().unwrap_or("");
+    if host != "googlevideo.com" && !host.ends_with(".googlevideo.com") {
+        return;
+    }
+    let client_tag = target
+        .query_pairs()
+        .find(|(k, _)| k == "c")
+        .map(|(_, v)| v.to_ascii_uppercase());
+    match client_tag.as_deref() {
+        Some("VISIONOS") => {
+            forward.insert(
+                "user-agent",
+                reqwest::header::HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"),
+            );
+        }
+        Some("IOS") => {
+            forward.insert(
+                "user-agent",
+                reqwest::header::HeaderValue::from_static("com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)"),
+            );
+        }
+        Some("ANDROID_VR") => {
+            forward.insert(
+                "user-agent",
+                reqwest::header::HeaderValue::from_static("com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+            );
+        }
+        Some("ANDROID") => {
+            forward.insert(
+                "user-agent",
+                reqwest::header::HeaderValue::from_static("com.google.android.youtube/21.03.36(Linux; U; Android 16; en_US; SM-S908E Build/TP1A.220624.014) gzip"),
+            );
+        }
+        Some("WEB_REMIX") => {
+            forward.insert(
+                "origin",
+                reqwest::header::HeaderValue::from_static("https://music.youtube.com"),
+            );
+            forward.insert(
+                "referer",
+                reqwest::header::HeaderValue::from_static("https://music.youtube.com/"),
+            );
+        }
+        _ => {
+            forward.insert(
+                "origin",
+                reqwest::header::HeaderValue::from_static("https://www.youtube.com"),
+            );
+            forward.insert(
+                "referer",
+                reqwest::header::HeaderValue::from_static("https://www.youtube.com/"),
+            );
+        }
+    }
+}
+
 async fn proxy_remote_url(
     http: &reqwest::Client,
     target: &Url,
@@ -399,22 +456,7 @@ async fn proxy_remote_url(
             forward.insert("range", v);
         }
     }
-    let host = target.host_str().unwrap_or("");
-    if host == "googlevideo.com" || host.ends_with(".googlevideo.com") {
-        let is_visionos = target
-            .query_pairs()
-            .any(|(k, v)| k == "c" && v.eq_ignore_ascii_case("VISIONOS"));
-        if !is_visionos {
-            forward.insert(
-                "origin",
-                reqwest::header::HeaderValue::from_static("https://www.youtube.com"),
-            );
-            forward.insert(
-                "referer",
-                reqwest::header::HeaderValue::from_static("https://www.youtube.com/"),
-            );
-        }
-    }
+    apply_googlevideo_headers(target, &mut forward);
 
     let req_method = if method == Method::HEAD {
         reqwest::Method::HEAD
@@ -517,5 +559,20 @@ mod tests {
         assert_eq!(after_clear.status(), reqwest::StatusCode::FORBIDDEN);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn googlevideo_relay_headers_match_client_tag() {
+        let remix = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX").unwrap();
+        let mut h = reqwest::header::HeaderMap::new();
+        apply_googlevideo_headers(&remix, &mut h);
+        assert_eq!(h.get("origin").unwrap(), "https://music.youtube.com");
+        assert_eq!(h.get("referer").unwrap(), "https://music.youtube.com/");
+
+        let visionos = Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=VISIONOS").unwrap();
+        let mut vh = reqwest::header::HeaderMap::new();
+        apply_googlevideo_headers(&visionos, &mut vh);
+        assert!(vh.get("origin").is_none());
+        assert!(vh.get("user-agent").unwrap().to_str().unwrap().contains("Safari/605.1.15"));
     }
 }

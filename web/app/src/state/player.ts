@@ -3698,7 +3698,7 @@ function bindElement(deck: Deck, n: number) {
         engineRecovering() ||
         element.paused ||
         element.ended ||
-        st.status !== 'buffering' ||
+        (st.status !== 'buffering' && st.status !== 'playing') ||
         Math.abs(curPos - startPos) >= 0.25 ||
         !vid ||
         st.index < 0 ||

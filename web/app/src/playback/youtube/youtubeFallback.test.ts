@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { SabrStreamingAdapter } from 'googlevideo/sabr-streaming-adapter';
+import { CompositeBuffer, UmpWriter } from 'googlevideo/ump';
+import { MediaHeader, NextRequestPolicy, SabrContextUpdate, StreamProtectionStatus, UMPPartId } from 'googlevideo/protos';
+import { CacheManager } from 'googlevideo/utils';
 import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as bridgeModule from '@/extension/bridge';
 import * as ytAuth from '@/extension/useYtAuth';
 import { sanitizePlaybackUri, sanitizeUiErrorMessage } from '../errorSanitizer';
 import { botguard } from './botguard';
@@ -11,12 +15,15 @@ import {
   CLIENT_ATTEMPTS,
   CLIENT_ORDER,
   clientsFor,
+  DEBUG_CLIENTS_KEY,
   excludeClient,
   onSessionChanged,
   resolvePlayer,
 } from './resolver';
 import { describePlaybackError, formatPlaybackError, sabrClientInfo, YouTubeEngine } from './engine';
-import { resolveUpstreamResponseUri, ShakaPlayerAdapter } from './ShakaPlayerAdapter';
+import { resolveDirectAudioStream } from './directStream';
+import * as innertubeModule from './innertube';
+import { resolveUpstreamResponseUri, SafeSabrUmpProcessor, ShakaPlayerAdapter } from './ShakaPlayerAdapter';
 
 describe('YouTube playback fallback and Shaka critical error recovery', () => {
   beforeEach(() => {
@@ -28,14 +35,14 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     vi.restoreAllMocks();
   });
 
-  it('includes mobile and VR fallback clients in the player pool', () => {
+  it('prioritizes WebPO clients ahead of mobile and VR fallback clients', () => {
     expect(CLIENT_ORDER).toEqual([
-      'VISIONOS',
-      'ANDROID_VR',
-      'IOS',
       'YTMUSIC',
+      'VISIONOS',
       'WEB',
       'MWEB',
+      'ANDROID_VR',
+      'IOS',
       'ANDROID',
     ]);
     expect(CLIENT_ATTEMPTS).toBeGreaterThanOrEqual(CLIENT_ORDER.length);
@@ -1073,5 +1080,569 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     await engineAny.startStream(fakePlayer, resolved, 0, true, 0, true);
     expect(playSpy).toHaveBeenCalledTimes(2);
     expect(audio.paused).toBe(false);
+  });
+
+  it('prevents trailing segments in a multi-segment UMP chunk from corrupting streamInfo.mediaHeader', () => {
+    const buildUmp = (parts: Array<[number, Uint8Array]>) => {
+      const buf = new CompositeBuffer();
+      const writer = new UmpWriter(buf);
+      for (const [type, bytes] of parts) {
+        writer.write(type, bytes);
+      }
+      return buf.chunks.reduce((acc, c) => {
+        const out = new Uint8Array(acc.length + c.length);
+        out.set(acc, 0);
+        out.set(c, acc.length);
+        return out;
+      }, new Uint8Array(0));
+    };
+    const mediaPart = (headerId: number, payload: Uint8Array) => {
+      const out = new Uint8Array(1 + payload.length);
+      out[0] = headerId;
+      out.set(payload, 1);
+      return out;
+    };
+
+    const format = { itag: 251, xtags: '', lastModified: '1', bitrate: 140000, approxDurationMs: 240000, mimeType: 'audio/webm' };
+    const initBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const seg1Bytes = new Uint8Array([11, 12, 13, 14]);
+    const seg2Bytes = new Uint8Array([21, 22, 23, 24]);
+    const seg3Bytes = new Uint8Array([31, 32, 33, 34]);
+
+    // Init request receiving I0 + S1 in one chunk must keep mediaHeader as I0.
+    const cache = new CacheManager(3, 300);
+    const initMeta: any = {
+      format,
+      isSABR: true,
+      isUMP: true,
+      isInit: true,
+      byteRange: { start: 0, end: 7 },
+      timestamp: Date.now(),
+    };
+    const initChunk = buildUmp([
+      [UMPPartId.MEDIA_HEADER, MediaHeader.encode({ headerId: 0, itag: 251, isInitSeg: true }).finish()],
+      [UMPPartId.MEDIA, mediaPart(0, initBytes)],
+      [UMPPartId.MEDIA_END, new Uint8Array([0])],
+      [UMPPartId.MEDIA_HEADER, MediaHeader.encode({ headerId: 1, itag: 251, isInitSeg: false, sequenceNumber: 1, startMs: '0', durationMs: '10000' }).finish()],
+      [UMPPartId.MEDIA, mediaPart(1, seg1Bytes)],
+      [UMPPartId.MEDIA_END, new Uint8Array([1])],
+      [UMPPartId.NEXT_REQUEST_POLICY, NextRequestPolicy.encode({ backoffTimeMs: 500 }).finish()],
+    ]);
+    const initProc = new SafeSabrUmpProcessor(initMeta, cache);
+    const initRes = initProc.processChunk(initChunk);
+    expect(initRes?.data).toEqual(initBytes);
+    expect(initMeta.streamInfo?.mediaHeader?.isInitSeg).toBe(true);
+    expect(initMeta.streamInfo?.mediaHeader?.sequenceNumber).toBe(0);
+    expect(initMeta.streamInfo?.nextRequestPolicy?.backoffTimeMs).toBe(500);
+
+    // Media request receiving S2 + S3 in one chunk must keep mediaHeader as seq 2.
+    const mediaMeta: any = { format, isSABR: true, isUMP: true, isInit: false, timestamp: Date.now() };
+    const multiMediaChunk = buildUmp([
+      [UMPPartId.MEDIA_HEADER, MediaHeader.encode({ headerId: 0, itag: 251, isInitSeg: false, sequenceNumber: 2, startMs: '10000', durationMs: '10000' }).finish()],
+      [UMPPartId.MEDIA, mediaPart(0, seg2Bytes)],
+      [UMPPartId.MEDIA_END, new Uint8Array([0])],
+      [UMPPartId.MEDIA_HEADER, MediaHeader.encode({ headerId: 1, itag: 251, isInitSeg: false, sequenceNumber: 3, startMs: '20000', durationMs: '10000' }).finish()],
+      [UMPPartId.MEDIA, mediaPart(1, seg3Bytes)],
+      [UMPPartId.MEDIA_END, new Uint8Array([1])],
+    ]);
+    const mediaProc = new SafeSabrUmpProcessor(mediaMeta, cache);
+    const mediaRes = mediaProc.processChunk(multiMediaChunk);
+    expect(mediaRes?.data).toEqual(seg2Bytes);
+    expect(mediaMeta.streamInfo?.mediaHeader?.sequenceNumber).toBe(2);
+
+    // Media request receiving unsolicited I0 before S1 skips I0, caches it, and returns S1.
+    const mediaCache = new CacheManager(3, 300);
+    const skipInitMeta: any = { format, isSABR: true, isUMP: true, isInit: false, timestamp: Date.now() };
+    const initThenMediaChunk = buildUmp([
+      [UMPPartId.MEDIA_HEADER, MediaHeader.encode({ headerId: 0, itag: 251, isInitSeg: true }).finish()],
+      [UMPPartId.MEDIA, mediaPart(0, initBytes)],
+      [UMPPartId.MEDIA_END, new Uint8Array([0])],
+      [UMPPartId.MEDIA_HEADER, MediaHeader.encode({ headerId: 0, itag: 251, isInitSeg: false, sequenceNumber: 1, startMs: '0', durationMs: '10000' }).finish()],
+      [UMPPartId.MEDIA, mediaPart(0, seg1Bytes)],
+      [UMPPartId.MEDIA_END, new Uint8Array([0])],
+    ]);
+    const skipProc = new SafeSabrUmpProcessor(skipInitMeta, mediaCache);
+    const skipRes = skipProc.processChunk(initThenMediaChunk);
+    expect(skipRes?.data).toEqual(seg1Bytes);
+    expect(skipInitMeta.streamInfo?.mediaHeader?.isInitSeg).toBe(false);
+    expect(skipInitMeta.streamInfo?.mediaHeader?.sequenceNumber).toBe(1);
+    expect(mediaCache.getCacheEntries().initSegmentCache.size).toBe(1);
+    cache.dispose();
+    mediaCache.dispose();
+  });
+
+  it('surfaces SPS(2) empty UMP as Stream attestation required unless a context update accompanies it', async () => {
+    const encodeParts = (parts: Array<[number, Uint8Array]>) => {
+      const buf = new CompositeBuffer();
+      const writer = new UmpWriter(buf);
+      for (const [type, bytes] of parts) writer.write(type, bytes);
+      return buf.chunks.reduce((acc, c) => {
+        const out = new Uint8Array(acc.length + c.length);
+        out.set(acc, 0);
+        out.set(c, acc.length);
+        return out;
+      }, new Uint8Array(0));
+    };
+
+    const adapter = new ShakaPlayerAdapter();
+    const upstream = 'https://rr1---sn.googlevideo.com/videoplayback?sabr=1&rn=6';
+    const handleUmp = (
+      adapter as unknown as {
+        handleUmpResponse: (
+          response: Response,
+          requestMetadata: unknown,
+          uri: string,
+          request: shaka.extern.Request,
+          requestType: shaka.net.NetworkingEngine.RequestType,
+          progressUpdated: () => void,
+          abortController: AbortController,
+          minBytes: number,
+        ) => Promise<shaka.extern.Response>;
+      }
+    ).handleUmpResponse.bind(adapter);
+
+    const sps2Bytes = encodeParts([
+      [UMPPartId.STREAM_PROTECTION_STATUS, StreamProtectionStatus.encode({ status: 2 }).finish()],
+      [UMPPartId.NEXT_REQUEST_POLICY, NextRequestPolicy.encode({ backoffTimeMs: 2000 }).finish()],
+    ]);
+
+    // Streaming ReadableStream body path -> rejects with 'Stream attestation required'.
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(sps2Bytes);
+        controller.close();
+      },
+    });
+    await expect(
+      handleUmp(
+        {
+          status: 200,
+          ok: true,
+          url: `http://127.0.0.1:54321/tok/proxy?url=${encodeURIComponent(upstream)}`,
+          headers: new Headers({ 'content-type': 'application/vnd.yt-ump' }),
+          body: streamBody,
+        } as unknown as Response,
+        { isSABR: true, isUMP: true, isInit: false },
+        upstream,
+        { uris: [upstream], method: 'POST', headers: {} } as unknown as shaka.extern.Request,
+        shaka.net.NetworkingEngine.RequestType.SEGMENT,
+        () => {},
+        new AbortController(),
+        0,
+      ),
+    ).rejects.toMatchObject({
+      code: shaka.util.Error.Code.HTTP_ERROR,
+      data: expect.arrayContaining(['Stream attestation required']),
+    });
+
+    // Non-streaming arrayBuffer path with SPS(2) + usable SabrContextUpdate -> returns empty 200 so adapter retries.
+    const sps2WithCtx = encodeParts([
+      [UMPPartId.STREAM_PROTECTION_STATUS, StreamProtectionStatus.encode({ status: 2 }).finish()],
+      [
+        UMPPartId.SABR_CONTEXT_UPDATE,
+        SabrContextUpdate.encode({ type: 1, value: new Uint8Array([9, 8, 7]), sendByDefault: true }).finish(),
+      ],
+    ]);
+    const retryResp = await handleUmp(
+      {
+        status: 200,
+        ok: true,
+        url: `http://127.0.0.1:54321/tok/proxy?url=${encodeURIComponent(upstream)}`,
+        headers: new Headers({ 'content-type': 'application/vnd.yt-ump' }),
+        body: null,
+        arrayBuffer: async () => sps2WithCtx.buffer.slice(sps2WithCtx.byteOffset, sps2WithCtx.byteOffset + sps2WithCtx.byteLength),
+      } as unknown as Response,
+      { isSABR: true, isUMP: true, isInit: false },
+      upstream,
+      { uris: [upstream], method: 'POST', headers: {} } as unknown as shaka.extern.Request,
+      shaka.net.NetworkingEngine.RequestType.SEGMENT,
+      () => {},
+      new AbortController(),
+      0,
+    );
+    expect(retryResp.status).toBe(200);
+  });
+
+  it('triggers immediate failover on Stream attestation required, preserving healthy BotGuard for VISIONOS and refreshing+retrying once for YTMUSIC', async () => {
+    const audio = new Audio();
+    Object.defineProperty(audio, 'currentTime', { value: 25, writable: true, configurable: true });
+    Object.defineProperty(audio, 'buffered', {
+      configurable: true,
+      get: () => ({ length: 1, start: () => 0, end: () => 60 }),
+    });
+
+    const engine = new YouTubeEngine(audio);
+    const invalidateSpy = vi.spyOn(botguard, 'invalidate').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(engine, 'load').mockResolvedValue({
+      videoId: 'vid-sps2',
+      title: 'Evaluasi',
+      author: 'Hindia',
+      durationSec: 200,
+      thumbnails: [],
+      client: 'YTMUSIC',
+      format: '251 opus 140kbps SABR',
+      stream: { codec: 'Opus', itag: '251', bitrateKbps: 140, sampleRateHz: 48000, channels: 2, mode: 'SABR' },
+      loudnessDb: null,
+    });
+    engine.shouldResumeOnRecover = () => true;
+    const engineAny = engine as unknown as {
+      current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } | null;
+      onShakaError: (e: shaka.util.Error) => void;
+    };
+
+    const sps2Error = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Stream attestation required',
+    );
+    expect(formatPlaybackError(sps2Error)).toBe('Stream verification failed');
+
+    // Non-WebPO VISIONOS excludes itself immediately without throwing away a healthy YTMUSIC BotGuard token.
+    engineAny.current = { videoId: 'vid-sps2', client: 'VISIONOS', signed: false, mode: 'SABR' };
+    engineAny.onShakaError(sps2Error);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(clientsFor('vid-sps2', false)).not.toContain('VISIONOS');
+    expect(loadSpy).toHaveBeenCalledWith('vid-sps2', { startSec: 25, autoplay: true, preferSabr: true });
+
+    // WebPO YTMUSIC invalidates BotGuard and retries YTMUSIC once before excluding it.
+    loadSpy.mockClear();
+    engineAny.current = { videoId: 'vid-sps2-ytm', client: 'YTMUSIC', signed: false, mode: 'SABR' };
+    engineAny.onShakaError(sps2Error);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(clientsFor('vid-sps2-ytm', false)).toContain('YTMUSIC');
+    expect(loadSpy).toHaveBeenCalledWith('vid-sps2-ytm', { startSec: 25, autoplay: true, preferSabr: true });
+
+    // A second attestation refusal on YTMUSIC for the same track now excludes YTMUSIC.
+    engineAny.current = { videoId: 'vid-sps2-ytm', client: 'YTMUSIC', signed: false, mode: 'SABR' };
+    engineAny.onShakaError(sps2Error);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(clientsFor('vid-sps2-ytm', false)).not.toContain('YTMUSIC');
+  });
+
+  it('fails firstAudio fast on refusal or 3 empty UMP responses during load, even if error fired before firstAudio attached', async () => {
+    const audio = new Audio();
+    Object.defineProperty(audio, 'readyState', { value: 0, writable: true, configurable: true });
+    const engine = new YouTubeEngine(audio);
+    const engineAny = engine as unknown as {
+      loading: boolean;
+      current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } | null;
+      firstAudio: (gen: number) => Promise<void>;
+      onShakaError: (e: shaka.util.Error) => void;
+    };
+
+    engineAny.loading = true;
+    engineAny.current = { videoId: 'vid-fast-fail', client: 'VISIONOS', signed: false, mode: 'SABR' };
+    const p1 = engineAny.firstAudio(0);
+    const refusal = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Stream attestation required',
+    );
+    engineAny.onShakaError(refusal);
+    await expect(p1).rejects.toBe(refusal);
+
+    // Refusal fired during player.load()/selectAudio() before firstAudio() is awaited still rejects immediately.
+    engineAny.onShakaError(refusal);
+    await expect(engineAny.firstAudio(0)).rejects.toBe(refusal);
+
+    // Three empty UMP responses during load also reject fast.
+    const p2 = engineAny.firstAudio(0);
+    const emptyErr = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Empty response with no redirect information',
+    );
+    engineAny.onShakaError(emptyErr);
+    engineAny.onShakaError(emptyErr);
+    engineAny.onShakaError(emptyErr);
+    await expect(p2).rejects.toBe(emptyErr);
+  });
+
+  it('escalates proactively after 4 frozen-buffer empty UMPs and carries stall count into starvation without 7s dead silence', async () => {
+    const audio = new Audio();
+    let currentTime = 30;
+    let bufferedEnd = 60;
+    Object.defineProperty(audio, 'currentTime', { configurable: true, get: () => currentTime });
+    Object.defineProperty(audio, 'buffered', {
+      configurable: true,
+      get: () => ({ length: 1, start: () => 0, end: () => bufferedEnd }),
+    });
+
+    const engine = new YouTubeEngine(audio);
+    const loadSpy = vi.spyOn(engine, 'load').mockResolvedValue({
+      videoId: 'vid-vr-wall',
+      title: 'Nina',
+      author: '.Feast',
+      durationSec: 277,
+      thumbnails: [],
+      client: 'YTMUSIC',
+      format: '251 opus 140kbps SABR',
+      stream: { codec: 'Opus', itag: '251', bitrateKbps: 140, sampleRateHz: 48000, channels: 2, mode: 'SABR' },
+      loudnessDb: null,
+    });
+    engine.shouldResumeOnRecover = () => true;
+    const engineAny = engine as unknown as {
+      current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } | null;
+      onShakaError: (e: shaka.util.Error) => void;
+    };
+    engineAny.current = { videoId: 'vid-vr-wall', client: 'ANDROID_VR', signed: false, mode: 'SABR' };
+
+    const emptyErr = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Empty response with no redirect information',
+    );
+
+    // 3 errors, then buffer grows -> resets stall counter (genuine pacing).
+    for (let i = 0; i < 3; i++) engineAny.onShakaError(emptyErr);
+    bufferedEnd = 70;
+    audio.dispatchEvent(new Event('timeupdate'));
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    // Freeze bufferedEnd at 70s: 3 errors wait, 4th escalates proactively before buffer runs dry.
+    for (let i = 0; i < 3; i++) engineAny.onShakaError(emptyErr);
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    engineAny.onShakaError(emptyErr);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clientsFor('vid-vr-wall', false)).not.toContain('ANDROID_VR');
+    expect(loadSpy).toHaveBeenCalledWith('vid-vr-wall', { startSec: 30, autoplay: true, preferSabr: true });
+
+    // Carry-over test: 2 frozen-buffer stalls while buffered ahead, then starvation triggers immediate escalation.
+    loadSpy.mockClear();
+    currentTime = 55;
+    bufferedEnd = 60;
+    engineAny.current = { videoId: 'vid-vr-carry', client: 'IOS', signed: false, mode: 'SABR' };
+    engineAny.onShakaError(emptyErr);
+    engineAny.onShakaError(emptyErr);
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    currentTime = 59.9;
+    engineAny.onShakaError(emptyErr);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clientsFor('vid-vr-carry', false)).not.toContain('IOS');
+    expect(loadSpy).toHaveBeenCalledWith('vid-vr-carry', { startSec: 59.9, autoplay: true, preferSabr: true });
+  });
+
+  it('parses multi-segment UMP streams losslessly even when chunks split inside 1-byte varint header boundaries', () => {
+    const buildUmp = (parts: Array<[number, Uint8Array]>) => {
+      const buf = new CompositeBuffer();
+      const writer = new UmpWriter(buf);
+      for (const [type, bytes] of parts) writer.write(type, bytes);
+      return buf.chunks.reduce((acc, c) => {
+        const out = new Uint8Array(acc.length + c.length);
+        out.set(acc, 0);
+        out.set(c, acc.length);
+        return out;
+      }, new Uint8Array(0));
+    };
+    const mediaPart = (headerId: number, payload: Uint8Array) => {
+      const out = new Uint8Array(1 + payload.length);
+      out[0] = headerId;
+      out.set(payload, 1);
+      return out;
+    };
+
+    const format = { itag: 251, xtags: '', lastModified: '1', bitrate: 140000, approxDurationMs: 240000, mimeType: 'audio/webm' };
+    const payload = new Uint8Array(300);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 7) & 0xff;
+    const raw = buildUmp([
+      [UMPPartId.NEXT_REQUEST_POLICY, NextRequestPolicy.encode({ backoffTimeMs: 250 }).finish()],
+      [UMPPartId.MEDIA_HEADER, MediaHeader.encode({ headerId: 0, itag: 251, isInitSeg: false, sequenceNumber: 7, startMs: '60000', durationMs: '10000' }).finish()],
+      [UMPPartId.MEDIA, mediaPart(0, payload)],
+      [UMPPartId.MEDIA_END, new Uint8Array([0])],
+    ]);
+
+    const meta: any = { format, isSABR: true, isUMP: true, isInit: false, timestamp: Date.now() };
+    const proc = new SafeSabrUmpProcessor(meta);
+    let result: ReturnType<SafeSabrUmpProcessor['processChunk']>;
+    // Feed 1 byte per chunk to force splits across every varint type, varint size, and header/payload boundary.
+    for (let i = 0; i < raw.length; i++) {
+      const r = proc.processChunk(raw.subarray(i, i + 1));
+      if (r) {
+        result = r;
+        break;
+      }
+    }
+    expect(result?.done).toBe(true);
+    expect(result?.data).toEqual(payload);
+    expect(meta.streamInfo?.mediaHeader?.sequenceNumber).toBe(7);
+    expect(meta.streamInfo?.nextRequestPolicy?.backoffTimeMs).toBe(250);
+  });
+
+  it('allows failureCallback retryStreaming during recovery load while still blocking dying-stream retries', async () => {
+    const audio = new Audio();
+    const engine = new YouTubeEngine(audio);
+    let capturedFailureCallback: ((err: shaka.util.Error) => void) | undefined;
+    const retryStreaming = vi.fn();
+
+    vi.spyOn(shaka.Player, 'isBrowserSupported').mockReturnValue(true);
+    vi.spyOn(shaka.Player.prototype, 'configure').mockImplementation((cfg: unknown) => {
+      const streaming = (cfg as { streaming?: { failureCallback?: (err: shaka.util.Error) => void } })?.streaming;
+      if (streaming?.failureCallback) capturedFailureCallback = streaming.failureCallback;
+      return true;
+    });
+    vi.spyOn(shaka.Player.prototype, 'attach').mockResolvedValue(undefined);
+    vi.spyOn(shaka.Player.prototype, 'retryStreaming').mockImplementation(retryStreaming);
+
+    await (engine as unknown as { ensurePlayer: () => Promise<shaka.Player> }).ensurePlayer();
+    expect(capturedFailureCallback).toBeDefined();
+
+    const engineAny = engine as unknown as {
+      recovering: boolean;
+      loading: boolean;
+      current: { videoId: string; client: string; signed: boolean; mode: 'direct' | 'SABR' } | null;
+    };
+    const emptyErr = new shaka.util.Error(
+      shaka.util.Error.Severity.RECOVERABLE,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'Empty response with no redirect information',
+    );
+
+    // Dying stream while recovering (loading=false) must NOT retry.
+    engineAny.current = { videoId: 'vid-rec-cb', client: 'YTMUSIC', signed: false, mode: 'SABR' };
+    engineAny.recovering = true;
+    engineAny.loading = false;
+    capturedFailureCallback!(emptyErr);
+    expect(retryStreaming).not.toHaveBeenCalled();
+
+    // New recovery load (recovering=true AND loading=true) MUST allow retryStreaming.
+    engineAny.loading = true;
+    capturedFailureCallback!(emptyErr);
+    expect(retryStreaming).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reset exclusions or ping-pong back to failed clients during mid-stream recovery', async () => {
+    localStorage.setItem(DEBUG_CLIENTS_KEY, 'VISIONOS,WEB');
+    excludeClient('vid-no-pingpong', 'VISIONOS', 'sps2', false);
+    excludeClient('vid-no-pingpong', 'WEB', 'sps2', false);
+
+    const execute = vi.fn();
+    const fakeYt = {
+      actions: { execute },
+      session: { context: { client: { visitorData: '' } }, player: { signature_timestamp: 1 } },
+    } as unknown as Parameters<typeof resolvePlayer>[0];
+
+    // Automatic recovery (allowResetExclusions=false) refuses to re-probe excluded clients.
+    await expect(resolvePlayer(fakeYt, 'vid-no-pingpong', new Set(), false, false)).rejects.toThrow(
+      'No YouTube client would play this track',
+    );
+    expect(execute).not.toHaveBeenCalled();
+
+    // Manual retry (default allowResetExclusions=true) clears stale exclusions and probes again.
+    execute.mockRejectedValue(new Error('network'));
+    await expect(resolvePlayer(fakeYt, 'vid-no-pingpong')).rejects.toThrow('network');
+    expect(execute).toHaveBeenCalled();
+  });
+
+  it('retries BotGuard mint cleanly when invalidate() supersedes an in-flight init()', async () => {
+    botguard.invalidate();
+    let initCalls = 0;
+    const initSpy = vi.spyOn(botguard, 'init').mockImplementation(async () => {
+      initCalls += 1;
+      if (initCalls === 1) {
+        // Simulate an in-flight setup that returned cleanly after a concurrent invalidate().
+        return;
+      }
+      (botguard as unknown as { minter: { mintAsWebsafeString: (id: string) => Promise<string> }; expiresAt: number }).minter = {
+        mintAsWebsafeString: async (id: string) => `pot-${id}`,
+      };
+      (botguard as unknown as { expiresAt: number }).expiresAt = Date.now() + 3_600_000;
+    });
+
+    const token = await botguard.mint('vid-race');
+    expect(initSpy).toHaveBeenCalledTimes(2);
+    expect(token).toBe('pot-vid-race');
+    botguard.invalidate();
+  });
+
+  it('resolveDirectAudioStream walks past a SABR-only client to the next client with direct audio formats', async () => {
+    localStorage.setItem(DEBUG_CLIENTS_KEY, 'YTMUSIC,VISIONOS');
+    vi.spyOn(botguard, 'mint').mockResolvedValue('pot-direct-test');
+    const execute = vi.fn(async (_path: string, args: { client: string }) => {
+      if (args.client === 'YTMUSIC') {
+        return {
+          data: {
+            playabilityStatus: { status: 'OK' },
+            videoDetails: { videoId: 'vid-sabr-skip', lengthSeconds: '180' },
+            streamingData: {
+              serverAbrStreamingUrl: 'https://rr1---sn.googlevideo.com/videoplayback?sabr=1&c=WEB_REMIX',
+              adaptiveFormats: [],
+            },
+          },
+        };
+      }
+      return {
+        data: {
+          playabilityStatus: { status: 'OK' },
+          videoDetails: { videoId: 'vid-sabr-skip', lengthSeconds: '180' },
+          streamingData: {
+            adaptiveFormats: [
+              {
+                itag: 140,
+                url: 'https://rr1---sn.googlevideo.com/videoplayback?itag=140&c=VISIONOS',
+                mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+                bitrate: 129000,
+                audioQuality: 'AUDIO_QUALITY_MEDIUM',
+                audioChannels: 2,
+                approxDurationMs: '180000',
+                contentLength: '3000000',
+              },
+            ],
+          },
+        },
+      };
+    });
+    vi.spyOn(innertubeModule, 'getInnertube').mockResolvedValue({
+      actions: { execute },
+      session: {
+        context: { client: { visitorData: '' } },
+        player: { signature_timestamp: 1, decipher: async (u: string) => u },
+      },
+    } as unknown as Awaited<ReturnType<typeof innertubeModule.getInnertube>>);
+
+    const stream = await resolveDirectAudioStream('vid-sabr-skip');
+    expect(stream.url).toContain('c=VISIONOS');
+    expect(stream.mimeType).toContain('audio/mp4');
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('routes BotGuard Create through the Tauri bridge first so WebView2 origin never degrades tokens', async () => {
+    botguard.invalidate();
+    const bridgeCalls: Array<{ method: string; url: string }> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('should not call direct fetch on tauri'));
+    vi.spyOn(bridgeModule, 'getBridge').mockReturnValue({
+      transport: 'tauri',
+      call: vi.fn(async (method: string, params: { url: string }) => {
+        bridgeCalls.push({ method, url: params.url });
+        // Return a non-200 status after verifying Create went through the bridge first; fallback direct fetch also fails.
+        return { status: 500, headers: {}, body: '{}', bodyEncoding: 'text', url: params.url };
+      }),
+      subscribe: () => () => {},
+    } as unknown as ReturnType<typeof bridgeModule.getBridge>);
+
+    await expect(botguard.init()).rejects.toThrow();
+    expect(bridgeCalls).toHaveLength(1);
+    expect(bridgeCalls[0]!.method).toBe('yt.fetch');
+    expect(bridgeCalls[0]!.url).toContain('/api/jnn/v1/Create');
+    // Direct fetch was only touched as fallback after bridge returned 500.
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    botguard.invalidate();
   });
 });
