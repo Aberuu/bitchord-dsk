@@ -77,6 +77,7 @@ export interface NowPlaying {
   /** Largest available; size it for display with sizedArtwork(). */
   artworkUrl: string | null;
   durationSec: number;
+  isLive?: boolean;
   /** "251 opus 140kbps via VISIONOS", once known; for the debug panel. */
   streamInfo: string | null;
   /** The audio stream field by field, once known; for stats for nerds. */
@@ -1178,7 +1179,7 @@ function syncAutomix(explicitSettings?: AudioSettings | null) {
     } else if (g.tap?.isEnabled) {
       void g.tap.setRouting(false);
     }
-    if (state.automix && !bitPerfectBypassActive(explicitSettings)) {
+    if (state.automix && !bitPerfectBypassActive(explicitSettings) && !state.nowPlaying?.isLive) {
       g.dj.transitionBars = state.automixBars;
       g.dj.start();
     } else {
@@ -1578,6 +1579,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   seek(seconds) {
     const { nativeActive, nativePlayhead, nowPlaying, status } = get();
+    if (nowPlaying?.isLive) return;
     if (castHooks?.isConnected()) {
       const dur = nowPlaying?.durationSec ?? seconds;
       const clamped = Math.max(0, Math.min(seconds, dur || seconds));
@@ -3097,7 +3099,7 @@ async function startAt(
     afterTrackStarted();
     syncAutomix(settings);
 
-    if (backgroundLookup && autoplay) {
+    if (backgroundLookup && autoplay && !track.isLive) {
       void backgroundLookup.then((replacement) => {
         if (replacement && token === loadToken) {
           void upgradeActiveTrackToSource({ entry, token, replacement, settings });
@@ -3534,6 +3536,7 @@ function maybeCrossfade() {
     fade ||
     activeUpgradeCancel ||
     state.automix ||
+    state.nowPlaying?.isLive ||
     !state.crossfadeSec ||
     state.status !== 'playing' ||
     bitPerfectBypassActive()
@@ -3641,7 +3644,8 @@ function applyTrack(track: LoadedTrack, from?: Track) {
     // Auto-generated YouTube channels are named "Artist - Topic".
     artist: (from && artistNames(from)) || track.author.replace(/ - Topic$/, ''),
     artworkUrl: from?.thumbnail ?? track.thumbnails[0]?.url ?? null,
-    durationSec: track.durationSec || from?.durationSec || 0,
+    durationSec: track.isLive ? 0 : track.durationSec || from?.durationSec || 0,
+    isLive: Boolean(track.isLive),
     streamInfo: `${track.format} via ${track.client}`,
     stream: { ...track.stream, client: track.client },
   };
@@ -3709,8 +3713,9 @@ function bindElement(deck: Deck, n: number) {
       }
       if (stallRecoveryAttempted.size > 64) stallRecoveryAttempted.clear();
       stallRecoveryAttempted.add(vid);
+      const resumeSec = st.nowPlaying?.isLive ? 0 : curPos;
       trackLog.w(`stream stalled at ${curPos.toFixed(1)}s for ${STALL_RECOVERY_MS / 1000}s; recovering`, vid);
-      void startAt(st.index, { startSec: curPos, autoplay: true, isRecovery: true });
+      void startAt(st.index, { startSec: resumeSec, autoplay: true, isRecovery: true });
     }, STALL_RECOVERY_MS);
   };
   element.addEventListener('playing', () => {
@@ -3765,6 +3770,7 @@ function bindElement(deck: Deck, n: number) {
       pos >= mediaDur - 2 &&
       (declaredDur <= 0 || Math.abs(mediaDur - declaredDur) <= 12);
     const isPrematureEof =
+      !state.nowPlaying?.isLive &&
       expectedDur >= 30 &&
       pos < expectedDur - marginSec &&
       !naturalMediaEnd;

@@ -4,8 +4,8 @@
 
 **A modern, lightweight YouTube Music desktop player for Windows, engineered with Rust and Tauri 2.**
 
-[![Release](https://img.shields.io/badge/Release-v1.82.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
-[![Status](https://img.shields.io/badge/Status-v1.82.0%20Release-brightgreen)]()
+[![Release](https://img.shields.io/badge/Release-v1.83.0-10b981?logo=github&logoColor=white)](https://github.com/Aberuu/bitchord-dsk/releases)
+[![Status](https://img.shields.io/badge/Status-v1.83.0%20Release-brightgreen)]()
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -17,9 +17,9 @@
 ---
 
 > [!NOTE]
-> ### 🎉 Release `v1.82.0`
-> **BitChord Desktop v1.82.0 is now available for Windows!**
-> Resolves **`Stream verification failed`** errors by running BotGuard verification inside an isolated hidden `youtube.com` worker with extended SABR token wait timing, and adds an auto-managed **`yt-dlp` fallback provider** with Install/Update controls in **Settings -> Sources**.
+> ### 🎉 Release `v1.83.0`
+> **BitChord Desktop v1.83.0 is now available for Windows!**
+> Adds native **YouTube Live stream playback** (`live-dash` via Shaka and `live-hls` audio-only via `hls.js` with `yt-dlp` muxed HLS fallback), fixes live station card mapping from `/next`, and updates the player scrubber and LCD for non-seekable live broadcasts.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 🚦 Release & Feature Status (`v1.82.0`)
+## 🚦 Release & Feature Status (`v1.83.0`)
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -284,7 +284,12 @@ target/release/bundle/nsis/
 
 ## 📦 Release History
 
-### `v1.82.0` (Current Release - `A` Bump)
+### `v1.83.0` (Current Release - `A` Bump)
+- **YouTube Live Stream Playback (`engine.ts`, `resolver.ts`):** Added dedicated live broadcast playback supporting `live-dash` (Shaka) and `live-hls` (`hls.js`, automatically picking the highest-quality audio-only playlist such as itag `234`/`233` and detaching Shaka cleanly to avoid MediaSource conflicts), while skipping clients that omit live manifest URLs.
+- **`yt-dlp` Live Fallback (`core-sources/src/ytdlp.rs`):** Extended format selection with muxed HLS fallback when audio-only formats are unavailable on live broadcasts, picking top-level live manifest URLs safely when `is_live` is true.
+- **Live Station Mapping & Broadcast Controls (`mappers.ts`, `player.ts`, `useScrubber.ts`, `Lcd.tsx`, `FullScreenPlayer.tsx`):** Fixed `/next` watch-card mapping for live stations tagged as `endpoint`, inferred artist names from subtitle runs, and disabled seeking, crossfade, AutoMix, background upgrades, and premature-EOF recovery while highlighting live state in the LCD and full-screen scrubber.
+
+### `v1.82.0` (`A` Bump)
 - **Genuine `youtube.com` Stream Verification:** Runs BotGuard verification in an isolated hidden `youtube.com` worker window (with zero app IPC permissions) and gives SABR enough time to receive freshly minted tokens, eliminating `Stream verification failed` errors.
 - **Auto-Managed `yt-dlp` Fallback Provider:** Automatically resolves the exact track via `yt-dlp` (with automatic first-time binary download and silent background execution) whenever YouTube Music clients fail, before falling back to SoundCloud and JioSaavn.
 - **Sources Settings Controls:** Adds a `yt-dlp fallback engine` status row with one-click Install/Update and live health checks in **Settings -> Sources -> Backup music clients**.

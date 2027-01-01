@@ -15,7 +15,7 @@ const MIN_BINARY_BYTES: u64 = 1_000_000;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(22);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
-const FORMAT_SELECTOR: &str = "bestaudio[protocol=https][ext=m4a]/bestaudio[protocol=https][ext=webm]/bestaudio[protocol=https]/bestaudio[protocol^=m3u8]/bestaudio";
+const FORMAT_SELECTOR: &str = "bestaudio[protocol=https][ext=m4a]/bestaudio[protocol=https][ext=webm]/bestaudio[protocol=https]/bestaudio[protocol^=m3u8]/bestaudio/best[protocol^=m3u8]/best";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -248,17 +248,21 @@ fn is_http_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-fn is_audio_only(fmt: &Value) -> bool {
-    let vcodec = fmt.get("vcodec").and_then(Value::as_str);
-    let acodec = fmt.get("acodec").and_then(Value::as_str);
-    let video_none = vcodec.is_none() || vcodec == Some("none");
-    let audio_present = acodec.is_some_and(|a| !a.is_empty() && a != "none");
-    video_none && audio_present
+fn has_audio(fmt: &Value) -> bool {
+    fmt.get("acodec")
+        .and_then(Value::as_str)
+        .is_some_and(|a| !a.is_empty() && a != "none")
 }
 
-fn format_tier_rank(fmt: &Value) -> Option<(u8, i64, u8)> {
+fn is_audio_only(fmt: &Value) -> bool {
+    let vcodec = fmt.get("vcodec").and_then(Value::as_str);
+    let video_none = vcodec.is_none() || vcodec == Some("none");
+    video_none && has_audio(fmt)
+}
+
+fn format_tier_rank(fmt: &Value, allow_muxed_hls: bool) -> Option<(u8, i64, i64)> {
     let url = fmt.get("url").and_then(Value::as_str)?;
-    if !is_http_url(url) || !is_audio_only(fmt) {
+    if !is_http_url(url) {
         return None;
     }
     let protocol = fmt
@@ -266,13 +270,6 @@ fn format_tier_rank(fmt: &Value) -> Option<(u8, i64, u8)> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    let tier = if protocol == "https" || protocol == "http" {
-        2
-    } else if protocol.starts_with("m3u8") {
-        1
-    } else {
-        return None;
-    };
     let abr = fmt
         .get("abr")
         .or_else(|| fmt.get("tbr"))
@@ -289,7 +286,20 @@ fn format_tier_rank(fmt: &Value) -> Option<(u8, i64, u8)> {
         "webm" | "opus" => 1,
         _ => 0,
     };
-    Some((tier, abr, ext_rank))
+    if is_audio_only(fmt) {
+        if protocol == "https" || protocol == "http" {
+            return Some((3, abr, ext_rank));
+        }
+        if protocol.starts_with("m3u8") {
+            return Some((2, abr, ext_rank));
+        }
+        return None;
+    }
+    if allow_muxed_hls && protocol.starts_with("m3u8") && has_audio(fmt) {
+        let height = fmt.get("height").and_then(Value::as_i64).unwrap_or(i64::MAX);
+        return Some((1, abr, height.saturating_neg()));
+    }
+    None
 }
 
 fn extract_sanitized_headers(primary: Option<&Value>, fallback: Option<&Value>) -> HashMap<String, String> {
@@ -354,41 +364,49 @@ fn friendly_codec(acodec: Option<&str>, ext: Option<&str>) -> Option<String> {
 
 pub fn parse_ytdlp_stream_json(video_id: &str, raw_json: &str) -> Result<ResolvedSourceStream> {
     let root: Value = serde_json::from_str(raw_json)?;
-    let chosen = root
-        .get("formats")
-        .and_then(Value::as_array)
-        .and_then(|formats| {
-            formats
-                .iter()
-                .filter_map(|f| format_tier_rank(f).map(|rank| (rank, f)))
-                .max_by_key(|(rank, _)| *rank)
-                .map(|(_, f)| f)
-        });
+    let is_live = root.get("is_live").and_then(Value::as_bool).unwrap_or(false);
+    let pick_from_formats = |allow_muxed_hls: bool| {
+        root.get("formats")
+            .and_then(Value::as_array)
+            .and_then(|formats| {
+                formats
+                    .iter()
+                    .filter_map(|f| format_tier_rank(f, allow_muxed_hls).map(|rank| (rank, f)))
+                    .max_by_key(|(rank, _)| *rank)
+                    .map(|(_, f)| f)
+            })
+    };
+    let chosen = pick_from_formats(false).or_else(|| pick_from_formats(true));
 
-    let selected = match chosen {
-        Some(f) => f,
+    let (selected, url) = match chosen {
+        Some(f) => {
+            let u = f
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|u| is_http_url(u))
+                .ok_or_else(|| anyhow!("yt-dlp format missing valid stream URL"))?
+                .to_string();
+            (f, u)
+        }
         None => {
+            let top_manifest = root.get("manifest_url").and_then(Value::as_str).unwrap_or("");
             let top_url = root.get("url").and_then(Value::as_str).unwrap_or("");
-            let top_acodec = root.get("acodec").and_then(Value::as_str);
-            if !is_http_url(top_url) || !top_acodec.is_some_and(|a| !a.is_empty() && a != "none") {
+            if is_live && is_http_url(top_manifest) {
+                (&root, top_manifest.to_string())
+            } else if is_http_url(top_url) && has_audio(&root) {
+                (&root, top_url.to_string())
+            } else {
                 return Err(anyhow!("yt-dlp output contained no playable audio stream"));
             }
-            &root
         }
     };
 
-    let url = selected
-        .get("url")
-        .and_then(Value::as_str)
-        .filter(|u| is_http_url(u))
-        .ok_or_else(|| anyhow!("yt-dlp format missing valid stream URL"))?
-        .to_string();
     let protocol = selected
         .get("protocol")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    let is_hls = protocol.starts_with("m3u8");
+    let is_hls = protocol.starts_with("m3u8") || url.contains(".m3u8") || url.contains("/hls_");
     let ext = selected
         .get("ext")
         .and_then(Value::as_str)
@@ -616,5 +634,36 @@ mod tests {
             ]
         });
         assert!(parse_ytdlp_stream_json("dQw4w9WgXcQ", &payload.to_string()).is_err());
+    }
+
+    #[test]
+    fn selects_muxed_hls_for_live_broadcast_when_audio_only_missing() {
+        let payload = serde_json::json!({
+            "is_live": true,
+            "formats": [
+                {
+                    "url": "https://cdn.example/live-720.m3u8",
+                    "protocol": "m3u8_native",
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "height": 720,
+                    "ext": "mp4"
+                },
+                {
+                    "url": "https://cdn.example/live-240.m3u8",
+                    "protocol": "m3u8_native",
+                    "vcodec": "avc1.4d4015",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "height": 240,
+                    "ext": "mp4"
+                }
+            ]
+        });
+        let stream = parse_ytdlp_stream_json("0uaZ30NEHLU", &payload.to_string()).unwrap();
+        assert_eq!(stream.url, "https://cdn.example/live-240.m3u8");
+        assert_eq!(stream.transport.as_deref(), Some("hls"));
+        assert_eq!(stream.mime_type.as_deref(), Some("application/vnd.apple.mpegurl"));
     }
 }

@@ -643,4 +643,36 @@ describe('player playback reliability', () => {
       host.remove();
     }
   });
+
+  it('propagates isLive state with zero duration and ignores seek during live playback', async () => {
+    engineLoadMock.mockResolvedValueOnce({
+      ...makeLoaded('live-station-1', 0),
+      isLive: true,
+      format: '234 AAC 128kbps LIVE',
+      stream: {
+        codec: 'AAC',
+        itag: '234',
+        bitrateKbps: 128,
+        sampleRateHz: 44100,
+        channels: 2,
+        mode: 'live-hls' as const,
+      },
+    });
+
+    await act(async () => {
+      usePlayer.getState().playTrack(makeTrack('live-station-1', 'Station Live', 0), {
+        title: 'Listen together',
+        type: 'home',
+      });
+    });
+
+    const state = usePlayer.getState();
+    expect(state.nowPlaying?.isLive).toBe(true);
+    expect(state.nowPlaying?.durationSec).toBe(0);
+
+    const audio = getAudio()!;
+    const before = audio.currentTime;
+    usePlayer.getState().seek(45);
+    expect(audio.currentTime).toBe(before);
+  });
 });

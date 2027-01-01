@@ -232,7 +232,13 @@ export async function resolvePlayer(
       const status = info.playability_status?.status;
       const ms = Math.round(performance.now() - started);
       const streaming = info.streaming_data;
-      const playable = !!streaming?.server_abr_streaming_url || !!streaming?.adaptive_formats.some((f) => f.has_audio && !f.has_video);
+      const isLive = info.basic_info.is_live === true;
+      const hasLiveManifest = Boolean(streaming?.dash_manifest_url || streaming?.hls_manifest_url);
+      // Live broadcasts cannot use toDash()/SABR; skip clients that omit live manifest URLs (e.g. IOS).
+      const playable = isLive
+        ? hasLiveManifest
+        : !!streaming?.server_abr_streaming_url ||
+          !!streaming?.adaptive_formats.some((f) => f.has_audio && !f.has_video);
       if (status === 'OK' && playable) {
         trackLog.d(`${client}${signed ? ' (signed in)' : ''} answered OK in ${ms}ms`, videoId);
         return { videoId, client, info, yt, signed };

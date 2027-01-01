@@ -204,23 +204,27 @@ const time =
  * shows the times; pressing or dragging on the line seeks.
  */
 function Progress() {
-  const { bar, elapsed, remaining, dragging, handlers } = useScrubber();
+  const { bar, elapsed, remaining, dragging, isLive, handlers } = useScrubber();
   return (
     // The hit area: taller than the 2px line it carries.
     <div
-      className="group/scrub absolute inset-x-0 bottom-0 h-3.5 cursor-pointer touch-none"
+      className={`group/scrub absolute inset-x-0 bottom-0 h-3.5 touch-none ${isLive ? 'cursor-default' : 'cursor-pointer'}`}
       data-scrubber
       data-dragging={dragging || undefined}
+      data-live={isLive || undefined}
       {...handlers}
     >
       <span ref={elapsed} className={`${time} left-0`} />
-      <span ref={remaining} className={`${time} right-0`} />
+      <span ref={remaining} className={`${time} right-0 ${isLive ? 'font-semibold text-key' : ''}`} />
       <div
-        className="absolute inset-x-0 bottom-1.5 h-0.5 overflow-hidden rounded-[1px] bg-quaternary transition-[height,left,right] duration-100 ease-in group-hover/scrub:bottom-[5px] group-hover/scrub:h-1 group-data-dragging/scrub:bottom-[5px] group-data-dragging/scrub:h-1"
+        className={`absolute inset-x-0 bottom-1.5 h-0.5 overflow-hidden rounded-[1px] bg-quaternary transition-[height,left,right] duration-100 ease-in ${isLive ? '' : 'group-hover/scrub:bottom-[5px] group-hover/scrub:h-1 group-data-dragging/scrub:bottom-[5px] group-data-dragging/scrub:h-1'}`}
         aria-hidden="true"
       >
         <MixWindowHighlight />
-        <div ref={bar} className="relative size-full origin-left scale-x-(--progress) bg-secondary [--progress:0]" />
+        <div
+          ref={bar}
+          className={`relative size-full origin-left scale-x-(--progress) [--progress:0] ${isLive ? 'bg-key/85' : 'bg-secondary'}`}
+        />
       </div>
     </div>
   );

@@ -51,18 +51,21 @@ function useBrowserFullScreen(): boolean {
 }
 
 function Scrubber() {
-  const { bar, elapsed, remaining, mixLabel, dragging, handlers } = useScrubber();
+  const { bar, elapsed, remaining, mixLabel, dragging, isLive, handlers } = useScrubber();
   return (
-    <div className="group/scrub mt-3" data-dragging={dragging || undefined}>
-      <div className="group/hit flex h-4 cursor-pointer touch-none items-center" {...handlers}>
+    <div className="group/scrub mt-3" data-dragging={dragging || undefined} data-live={isLive || undefined}>
+      <div
+        className={`group/hit flex h-4 touch-none items-center ${isLive ? 'cursor-default' : 'cursor-pointer'}`}
+        {...handlers}
+      >
         <div
-          className="relative h-1.5 flex-1 overflow-hidden rounded-[999px] bg-white/22 transition-[height] duration-120 ease-in group-hover/hit:h-2 group-data-dragging/scrub:h-2"
+          className={`relative h-1.5 flex-1 overflow-hidden rounded-[999px] bg-white/22 transition-[height] duration-120 ease-in ${isLive ? '' : 'group-hover/hit:h-2 group-data-dragging/scrub:h-2'}`}
           aria-hidden="true"
         >
           <MixWindowHighlight />
           <div
             ref={bar}
-            className="relative size-full origin-left scale-x-(--progress) bg-white/85 transition-[background-color] duration-120 ease-in [--progress:0] group-hover/hit:bg-white group-data-dragging/scrub:bg-white"
+            className={`relative size-full origin-left scale-x-(--progress) transition-[background-color] duration-120 ease-in [--progress:0] ${isLive ? 'bg-white/90' : 'bg-white/85 group-hover/hit:bg-white group-data-dragging/scrub:bg-white'}`}
           />
         </div>
       </div>
@@ -71,7 +74,7 @@ function Scrubber() {
         <span ref={mixLabel} className="pointer-events-none absolute inset-x-0 text-center text-white/80 opacity-0" aria-hidden="true">
           Mixing
         </span>
-        <span ref={remaining} />
+        <span ref={remaining} className={isLive ? 'font-semibold text-white' : undefined} />
       </div>
     </div>
   );

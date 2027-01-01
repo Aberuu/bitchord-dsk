@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { YTMusic } from 'youtubei.js';
-import { firstBrowseArtwork, mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
+import { firstBrowseArtwork, mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions, mapTwoRowItem } from './mappers';
 import type { BrowsePage } from './types';
 
 // Real responses captured by web/scripts/capture-fixtures.mjs (prompt §0:
@@ -153,5 +153,25 @@ describe('categories', () => {
     expect(firstBrowseArtwork({ ...page, shelves: [] })).toEqual({ thumbnail: 'https://img/grid-cover.jpg', wide: true });
     expect(firstBrowseArtwork({ ...page, shelves: [], grid: [] })).toEqual({ thumbnail: 'https://img/track-cover.jpg', wide: false });
     expect(firstBrowseArtwork({ title: '', shelves: [], grid: [], tracks: [] })).toBeNull();
+  });
+});
+
+describe('live stations', () => {
+  it('maps watch-endpoint MusicTwoRowItem station cards as playable videos with artist', () => {
+    const item = mapTwoRowItem({
+      type: 'MusicTwoRowItem',
+      item_type: 'endpoint',
+      id: '0uaZ30NEHLU',
+      title: { text: '.Feast Station' },
+      subtitle: { text: '.Feast • 7 watching', runs: [{ text: '.Feast' }, { text: ' • ' }, { text: '7 watching' }] },
+      endpoint: { payload: { videoId: '0uaZ30NEHLU' } },
+      thumbnail: { contents: [{ url: 'https://i.ytimg.com/vi/0uaZ30NEHLU/hq720.jpg', width: 1280, height: 720 }] },
+      badges: [],
+    } as never);
+    expect(item).not.toBeNull();
+    expect(item?.kind).toBe('video');
+    expect(item?.id).toBe('0uaZ30NEHLU');
+    expect(item?.subtitle).toBe('.Feast • 7 watching');
+    expect(item?.artists).toEqual([{ name: '.Feast', id: null }]);
   });
 });

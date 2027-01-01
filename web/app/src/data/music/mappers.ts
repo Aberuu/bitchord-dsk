@@ -121,19 +121,36 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
 }
 
 export function mapTwoRowItem(node: YTNodes.MusicTwoRowItem): MusicItem | null {
-  const id = node.id ?? linkOf(node.endpoint)?.browseId ?? (node.endpoint?.payload as { videoId?: string })?.videoId;
+  const watchVideoId = (node.endpoint?.payload as { videoId?: string } | undefined)?.videoId;
+  const id = node.id ?? linkOf(node.endpoint)?.browseId ?? watchVideoId;
   if (!id) return null;
-  const kind = kindOf(node.item_type, id);
-  const artists = artistsOf(node.artists ?? (node.author ? [node.author] : undefined));
+  const wide = isWide(node);
+  let kind = kindOf(node.item_type, id);
+  // youtubei.js tags /next watch cards (like live stations) as 'endpoint' instead of 'video'.
+  if (kind === 'unknown' && watchVideoId) {
+    kind = wide ? 'video' : 'song';
+  }
+  const subtitle = text(node.subtitle);
+  let artists = artistsOf(node.artists ?? (node.author ? [node.author] : undefined));
+  if (artists.length === 0 && (kind === 'video' || kind === 'song')) {
+    const runs = (node.subtitle as { runs?: { text: string; endpoint?: unknown }[] } | undefined)?.runs ?? [];
+    artists = runs
+      .map((run) => ({ name: run.text.trim(), id: linkOf(run.endpoint)?.browseId ?? null }))
+      .filter((a) => a.name && a.id?.startsWith('UC'));
+    if (artists.length === 0 && subtitle.includes('•') && /\b(watching|views|ago)\b/i.test(subtitle)) {
+      const firstPart = subtitle.split('•')[0]?.trim();
+      if (firstPart) artists = [{ name: firstPart, id: null }];
+    }
+  }
   return {
     kind,
     id,
     title: text(node.title),
-    subtitle: text(node.subtitle),
+    subtitle,
     artists,
     album: null,
     thumbnail: thumbnailOf(node),
-    wide: isWide(node),
+    wide,
     durationSec: null,
     explicit: explicitOf(node.badges),
   };

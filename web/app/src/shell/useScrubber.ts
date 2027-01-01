@@ -81,6 +81,7 @@ export function useScrubber() {
   const nativeActive = usePlayer((s) => s.nativeActive);
   const trackId = usePlayer((s) => s.nowPlaying?.videoId ?? null);
   const trackDurationSec = usePlayer((s) => s.nowPlaying?.durationSec ?? 0);
+  const isLive = usePlayer((s) => s.nowPlaying?.isLive === true);
   const seek = usePlayer((s) => s.seek);
   const [dragging, setDragging] = useState<number | null>(null);
 
@@ -91,6 +92,22 @@ export function useScrubber() {
     if (!element || (!audio && !nativeActive && !restoredHead)) return;
     let frame = 0;
     const draw = () => {
+      if (isLive) {
+        const head = getPlayhead();
+        const paused = head?.paused ?? audio?.paused ?? true;
+        const time = head?.sec ?? audio?.currentTime ?? 0;
+        element.style.setProperty('--progress', '1');
+        element.style.opacity = '';
+        if (elapsed.current) elapsed.current.textContent = clock(time);
+        if (remaining.current) {
+          remaining.current.textContent = 'LIVE';
+          remaining.current.style.opacity = '';
+        }
+        if (elapsed.current) elapsed.current.style.opacity = '';
+        if (mixLabel.current) mixLabel.current.style.opacity = '0';
+        if (!paused) frame = requestAnimationFrame(draw);
+        return;
+      }
       const duration =
         nativeActive || !audio
           ? trackDurationSec
@@ -121,7 +138,7 @@ export function useScrubber() {
       cancelAnimationFrame(frame);
       audio?.removeEventListener('seeked', onSeeked);
     };
-  }, [status, deck, dragging, mixing, nativeActive, trackId, trackDurationSec]);
+  }, [status, deck, dragging, mixing, nativeActive, trackId, trackDurationSec, isLive]);
 
   const fractionAt = (event: React.PointerEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -131,6 +148,7 @@ export function useScrubber() {
   const handlers = {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       const state = usePlayer.getState();
+      if (state.nowPlaying?.isLive) return;
       if (!getAudio() && !state.nativeActive && !state.nowPlaying) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       setDragging(fractionAt(e));
@@ -141,6 +159,10 @@ export function useScrubber() {
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (dragging === null) return;
       const state = usePlayer.getState();
+      if (state.nowPlaying?.isLive) {
+        setDragging(null);
+        return;
+      }
       const audio = getAudio();
       const duration =
         state.nativeActive || !audio
@@ -154,5 +176,5 @@ export function useScrubber() {
     onPointerCancel: () => setDragging(null),
   };
 
-  return { bar, elapsed, remaining, mixLabel, dragging: dragging !== null, handlers };
+  return { bar, elapsed, remaining, mixLabel, dragging: dragging !== null, isLive, handlers };
 }

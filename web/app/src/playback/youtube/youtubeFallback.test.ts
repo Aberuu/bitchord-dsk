@@ -21,7 +21,13 @@ import {
   onSessionChanged,
   resolvePlayer,
 } from './resolver';
-import { describePlaybackError, formatPlaybackError, sabrClientInfo, YouTubeEngine } from './engine';
+import {
+  describePlaybackError,
+  formatPlaybackError,
+  pickLiveHlsAudioPlaylist,
+  sabrClientInfo,
+  YouTubeEngine,
+} from './engine';
 import { resolveDirectAudioStream } from './directStream';
 import * as innertubeModule from './innertube';
 import { resolveUpstreamResponseUri, SafeSabrUmpProcessor, ShakaPlayerAdapter } from './ShakaPlayerAdapter';
@@ -1678,6 +1684,251 @@ describe('YouTube playback fallback and Shaka critical error recovery', () => {
     } finally {
       delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
       botguard.invalidate();
+    }
+  });
+
+  it('resolvePlayer requires live manifest URLs for live broadcasts', async () => {
+    const mockYt = {
+      actions: {
+        execute: vi.fn(async (_path: string, params: { client: string }) => {
+          if (params.client === 'YTMUSIC' || params.client === 'IOS') {
+            return {
+              data: {
+                playabilityStatus: { status: 'OK' },
+                videoDetails: { videoId: 'live-no-man', isLive: true, lengthSeconds: '0' },
+                streamingData: {
+                  serverAbrStreamingUrl: 'https://rr1---sn.googlevideo.com/videoplayback?sabr=1',
+                  adaptiveFormats: [],
+                },
+              },
+            };
+          }
+          return {
+            data: {
+              playabilityStatus: { status: 'OK' },
+              videoDetails: { videoId: 'live-no-man', isLive: true, lengthSeconds: '0' },
+              streamingData: {
+                hlsManifestUrl: 'https://manifest.googlevideo.com/api/manifest/hls_variant/live.m3u8',
+                adaptiveFormats: [],
+              },
+            },
+          };
+        }),
+      },
+      session: {
+        context: { client: { visitorData: '' } },
+        player: { signature_timestamp: 1 },
+      },
+    } as unknown as Parameters<typeof resolvePlayer>[0];
+
+    const resolved = await resolvePlayer(mockYt, 'live-no-man');
+    expect(resolved.client).toBe('VISIONOS');
+    expect(resolved.info.basic_info.is_live).toBe(true);
+    expect(resolved.info.streaming_data?.hls_manifest_url).toContain('hls_variant');
+  });
+
+  it('pickLiveHlsAudioPlaylist prefers itag 234 over 233 and resolves relative URIs', () => {
+    const master = [
+      '#EXTM3U',
+      '#EXT-X-MEDIA:URI="https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/233/playlist/index.m3u8",TYPE=AUDIO,GROUP-ID="233",NAME="Default"',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",NAME="Default",URI="/api/manifest/hls_playlist/itag/234/playlist/index.m3u8"',
+      '#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080',
+      'https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/270/playlist/index.m3u8',
+    ].join('\n');
+    const picked = pickLiveHlsAudioPlaylist(master, 'https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8');
+    expect(picked.url).toBe('https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/234/playlist/index.m3u8');
+    expect(picked.itag).toBe('234');
+    expect(picked.bitrateKbps).toBe(128);
+    expect(picked.codec).toBe('AAC');
+  });
+
+  it('YouTubeEngine plays live DASH via Shaka without calling toDash()', async () => {
+    const audio = document.createElement('audio');
+    vi.spyOn(audio, 'play').mockResolvedValue();
+
+    const engine = new YouTubeEngine(audio);
+    vi.spyOn(engine as unknown as { firstAudio: () => Promise<void> }, 'firstAudio').mockResolvedValue();
+    const fakeNetworking = {
+      registerRequestFilter: vi.fn(),
+      unregisterRequestFilter: vi.fn(),
+    };
+    const fakePlayer = {
+      getMediaElement: vi.fn(() => audio),
+      attach: vi.fn(async () => {}),
+      detach: vi.fn(async () => {}),
+      unload: vi.fn(async () => {}),
+      load: vi.fn(async () => {}),
+      getNetworkingEngine: vi.fn(() => fakeNetworking),
+      getVariantTracks: vi.fn(() => [
+        {
+          active: true,
+          originalAudioId: '140',
+          audioCodec: 'mp4a.40.2',
+          audioBandwidth: 144000,
+          bandwidth: 144000,
+          audioSamplingRate: 44100,
+          channelsCount: 2,
+        },
+      ]),
+      selectVariantTrack: vi.fn(),
+    };
+    (engine as unknown as { player: shaka.Player }).player = fakePlayer as unknown as shaka.Player;
+    vi.spyOn(engine as unknown as { ensurePlayer: () => Promise<shaka.Player> }, 'ensurePlayer').mockResolvedValue(
+      fakePlayer as unknown as shaka.Player,
+    );
+    vi.spyOn(innertube, 'getInnertube').mockResolvedValue({} as never);
+    const toDashSpy = vi.fn(async () => '<MPD />');
+    vi.spyOn(resolver, 'resolvePlayer').mockResolvedValue({
+      videoId: 'live-dash-1',
+      client: 'ANDROID_VR',
+      signed: false,
+      yt: {} as never,
+      info: {
+        basic_info: { is_live: true, title: 'Live Station', author: 'Band', duration: 0, thumbnail: [] },
+        streaming_data: {
+          dash_manifest_url: 'https://manifest.googlevideo.com/api/manifest/dash/live.mpd',
+          adaptive_formats: [],
+        },
+        player_config: {},
+        toDash: toDashSpy,
+      } as never,
+    });
+
+    const loaded = await engine.load('live-dash-1', { autoplay: true });
+    expect(toDashSpy).not.toHaveBeenCalled();
+    expect(fakePlayer.load).toHaveBeenCalledWith(
+      'https://manifest.googlevideo.com/api/manifest/dash/live.mpd',
+      undefined,
+      'application/dash+xml',
+    );
+    expect(fakeNetworking.registerRequestFilter).toHaveBeenCalled();
+    expect(loaded.isLive).toBe(true);
+    expect(loaded.durationSec).toBe(0);
+    expect(loaded.stream.mode).toBe('live-dash');
+    await engine.stop();
+    expect(fakeNetworking.unregisterRequestFilter).toHaveBeenCalled();
+  });
+
+  it('YouTubeEngine plays live HLS via hls.js, detaches Shaka, and re-attaches Shaka for subsequent VOD', async () => {
+    const hlsInstances: Array<{ attachMedia: ReturnType<typeof vi.fn>; loadSource: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }> = [];
+    vi.doMock('hls.js', () => {
+      class MockHls {
+        static isSupported = () => true;
+        static Events = { MANIFEST_PARSED: 'manifestParsed', ERROR: 'error' };
+        static ErrorTypes = { NETWORK_ERROR: 'networkError', MEDIA_ERROR: 'mediaError' };
+        static DefaultConfig = { loader: class {} };
+        attachMedia = vi.fn();
+        destroy = vi.fn();
+        loadSource = vi.fn(() => {
+          this.listeners.get('manifestParsed')?.();
+        });
+        private listeners = new Map<string, (...args: unknown[]) => void>();
+        once(ev: string, cb: (...args: unknown[]) => void) {
+          this.listeners.set(ev, cb);
+        }
+        on(ev: string, cb: (...args: unknown[]) => void) {
+          this.listeners.set(ev, cb);
+        }
+        startLoad = vi.fn();
+        recoverMediaError = vi.fn();
+        constructor() {
+          hlsInstances.push(this);
+        }
+      }
+      return { default: MockHls };
+    });
+
+    try {
+      const audio = document.createElement('audio');
+      vi.spyOn(audio, 'play').mockResolvedValue();
+      const masterPlaylist = [
+        '#EXTM3U',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",URI="https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/234/playlist/index.m3u8"',
+      ].join('\n');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(masterPlaylist, { status: 200 }));
+
+      const engine = new YouTubeEngine(audio);
+      vi.spyOn(engine as unknown as { firstAudio: () => Promise<void> }, 'firstAudio').mockResolvedValue();
+      let attachedEl: HTMLMediaElement | null = audio;
+      const fakePlayer = {
+        getMediaElement: vi.fn(() => attachedEl),
+        attach: vi.fn(async (el: HTMLMediaElement) => {
+          attachedEl = el;
+        }),
+        detach: vi.fn(async () => {
+          attachedEl = null;
+        }),
+        unload: vi.fn(async () => {}),
+        load: vi.fn(async () => {}),
+        getNetworkingEngine: vi.fn(() => ({
+          registerRequestFilter: vi.fn(),
+          unregisterRequestFilter: vi.fn(),
+        })),
+        getVariantTracks: vi.fn(() => [
+          {
+            active: true,
+            originalAudioId: '251',
+            audioCodec: 'opus',
+            audioBandwidth: 140000,
+            bandwidth: 140000,
+            audioSamplingRate: 48000,
+            channelsCount: 2,
+          },
+        ]),
+        selectVariantTrack: vi.fn(),
+      };
+      vi.spyOn(engine as unknown as { ensurePlayer: () => Promise<shaka.Player> }, 'ensurePlayer').mockResolvedValue(
+        fakePlayer as unknown as shaka.Player,
+      );
+      vi.spyOn(innertube, 'getInnertube').mockResolvedValue({} as never);
+      const resolveSpy = vi.spyOn(resolver, 'resolvePlayer').mockResolvedValueOnce({
+        videoId: 'live-hls-1',
+        client: 'VISIONOS',
+        signed: false,
+        yt: {} as never,
+        info: {
+          basic_info: { is_live: true, title: 'Live HLS', author: 'Station', duration: 0, thumbnail: [] },
+          streaming_data: {
+            hls_manifest_url: 'https://manifest.googlevideo.com/api/manifest/hls_variant/live.m3u8',
+            adaptive_formats: [],
+          },
+          player_config: {},
+          toDash: vi.fn(() => {
+            throw new Error('toDash must not be called for live streams');
+          }),
+        } as never,
+      });
+
+      const liveTrack = await engine.load('live-hls-1', { autoplay: true });
+      expect(fakePlayer.detach).toHaveBeenCalledTimes(1);
+      expect(hlsInstances).toHaveLength(1);
+      expect(hlsInstances[0]!.loadSource).toHaveBeenCalledWith(
+        'https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/234/playlist/index.m3u8',
+      );
+      expect(liveTrack.isLive).toBe(true);
+      expect(liveTrack.stream.mode).toBe('live-hls');
+
+      resolveSpy.mockResolvedValueOnce({
+        videoId: 'vod-after-live',
+        client: 'VISIONOS',
+        signed: false,
+        yt: {} as never,
+        info: {
+          basic_info: { is_live: false, title: 'Normal Song', author: 'Artist', duration: 200, thumbnail: [] },
+          streaming_data: {
+            adaptive_formats: [{ has_audio: true, has_video: false, url: 'https://rr1---sn.googlevideo.com/videoplayback' }],
+          },
+          player_config: {},
+          toDash: vi.fn(async () => '<MPD />'),
+        } as never,
+      });
+      const vodTrack = await engine.load('vod-after-live', { autoplay: true, preferSabr: false });
+      expect(hlsInstances[0]!.destroy).toHaveBeenCalledTimes(1);
+      expect(fakePlayer.attach).toHaveBeenCalledWith(audio);
+      expect(vodTrack.isLive).toBeUndefined();
+      expect(vodTrack.stream.mode).toBe('direct');
+    } finally {
+      vi.doUnmock('hls.js');
     }
   });
 });

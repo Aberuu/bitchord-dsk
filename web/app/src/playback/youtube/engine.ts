@@ -1,5 +1,6 @@
 import { SabrStreamingAdapter } from 'googlevideo/sabr-streaming-adapter';
 import { buildSabrFormat } from 'googlevideo/utils';
+import type { LoaderCallbacks, LoaderConfiguration, LoaderContext } from 'hls.js';
 import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { proxyUrl } from '@/desktop/tauriBridge';
@@ -34,6 +35,7 @@ export interface LoadedTrack {
   /** The same, field by field, for stats for nerds. */
   stream: StreamStats;
   loudnessDb: number | null;
+  isLive?: boolean;
 }
 
 /** What stats for nerds shows about the audio stream (the phone's NerdStats.Snapshot). */
@@ -44,8 +46,8 @@ export interface StreamStats {
   bitrateKbps: number | null;
   sampleRateHz: number | null;
   channels: number | null;
-  /** "direct" (googlevideo URLs, by range) or "SABR". */
-  mode: 'direct' | 'SABR';
+  /** "direct", "SABR", "live-dash", or "live-hls". */
+  mode: 'direct' | 'SABR' | 'live-dash' | 'live-hls';
 }
 
 /** A music video's picture: a video-only DASH manifest over the same response's direct URLs. */
@@ -97,6 +99,11 @@ export class YouTubeEngine {
   readonly audio: HTMLAudioElement;
   private player: shaka.Player | null = null;
   private adapter: SabrStreamingAdapter | null = null;
+  private shakaDetached = false;
+  private hls: import('hls.js').default | null = null;
+  private liveDashRequestFilter:
+    | ((type: shaka.net.NetworkingEngine.RequestType, request: shaka.extern.Request) => void)
+    | null = null;
   private yt: Innertube | null = null;
   private generation = 0;
   private loading = false;
@@ -113,7 +120,12 @@ export class YouTubeEngine {
   private abortFirstAudio: ((error: unknown) => void) | null = null;
   private pendingLoadError: unknown = null;
   private directRefused = new Map<string, number>();
-  private current: { videoId: string; client: PlayerClientName; signed: boolean; mode: 'direct' | 'SABR' } | null = null;
+  private current: {
+    videoId: string;
+    client: PlayerClientName;
+    signed: boolean;
+    mode: 'direct' | 'SABR' | 'live-dash' | 'live-hls';
+  } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
   private direct: ResolvedPlayer | null = null;
   private preferredCodecs: string[];
@@ -364,6 +376,280 @@ export class YouTubeEngine {
     if (generation !== this.generation) throw new SupersededError('Replaced by a newer load');
   }
 
+  private cleanupLivePlayback() {
+    if (this.hls) {
+      const prevHls = this.hls;
+      this.hls = null;
+      prevHls.destroy();
+      this.audio.removeAttribute('src');
+      this.audio.load();
+    }
+    if (this.liveDashRequestFilter) {
+      this.player?.getNetworkingEngine()?.unregisterRequestFilter(this.liveDashRequestFilter);
+      this.liveDashRequestFilter = null;
+    }
+  }
+
+  private async playAndWaitFirstAudio(videoId: string, autoplay: boolean, generation: number): Promise<void> {
+    if (autoplay) {
+      let autoplayBlocked = false;
+      const attemptPlay = async (allowAbort: boolean): Promise<void> => {
+        try {
+          await this.audio.play();
+        } catch (error: unknown) {
+          // Autoplay without a gesture is refused; the track stays loaded for a tap.
+          if (error instanceof DOMException && error.name === 'NotAllowedError') {
+            autoplayBlocked = true;
+            trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
+            return;
+          }
+          if (allowAbort && error instanceof DOMException && error.name === 'AbortError') {
+            return;
+          }
+          throw error;
+        }
+      };
+      await attemptPlay(true);
+      await this.firstAudio(generation);
+      this.checkCurrent(generation);
+      if (this.audio.paused && !autoplayBlocked) {
+        await attemptPlay(false);
+      }
+    } else {
+      await this.firstAudio(generation);
+    }
+  }
+
+  private async startLiveStream(
+    player: shaka.Player,
+    resolved: ResolvedPlayer,
+    autoplay: boolean,
+    generation: number,
+  ): Promise<LoadedTrack> {
+    const { videoId, client, info, signed } = resolved;
+    const dashUrl = info.streaming_data?.dash_manifest_url;
+    const hlsUrl = info.streaming_data?.hls_manifest_url;
+    const basic = info.basic_info;
+    const thumbnails = [...(basic.thumbnail ?? [])]
+      .map((t) => ({ url: t.url, width: t.width, height: t.height }))
+      .sort((a, b) => b.width - a.width);
+
+    const loadLiveDash = async (manifestUrl: string): Promise<LoadedTrack> => {
+      this.cleanupLivePlayback();
+      const prevAdapter = this.adapter;
+      this.adapter = null;
+      prevAdapter?.dispose();
+      if (this.shakaDetached) {
+        await player.attach(this.audio);
+        this.shakaDetached = false;
+      }
+      await player.unload();
+      this.direct = null;
+      this.pendingLoadError = null;
+      this.consecutiveUmpErrors = { videoId: '', count: 0 };
+
+      for (const scheme of ['http', 'https']) {
+        shaka.net.NetworkingEngine.registerScheme(
+          scheme,
+          shaka.net.HttpFetchPlugin.parse,
+          shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
+        );
+      }
+      const filter = (
+        _type: shaka.net.NetworkingEngine.RequestType,
+        request: shaka.extern.Request,
+      ) => {
+        request.uris = request.uris.map((u) => {
+          if (u.startsWith('http://127.0.0.1:') || u.startsWith('http://localhost:')) return u;
+          return proxyUrl(u);
+        });
+      };
+      this.liveDashRequestFilter = filter;
+      player.getNetworkingEngine()?.registerRequestFilter(filter);
+      this.current = { videoId, client, signed, mode: 'live-dash' };
+
+      // Omit startTime so Shaka joins the live edge instead of the start of the DVR window.
+      await timed(`${client} live-dash load`, videoId, () =>
+        player.load(proxyUrl(manifestUrl), undefined, 'application/dash+xml'),
+      );
+      this.checkCurrent(generation);
+      const selected = this.selectAudio(player);
+      await this.playAndWaitFirstAudio(videoId, autoplay, generation);
+      this.checkCurrent(generation);
+
+      return {
+        videoId,
+        title: basic.title ?? '',
+        author: basic.author ?? '',
+        durationSec: 0,
+        thumbnails,
+        client,
+        format: `${selected.label} LIVE`,
+        stream: { ...selected.stats, mode: 'live-dash' },
+        loudnessDb: info.player_config?.audio_config?.loudness_db ?? null,
+        isLive: true,
+      };
+    };
+
+    const loadLiveHls = async (masterUrl: string): Promise<LoadedTrack> => {
+      this.cleanupLivePlayback();
+      const prevAdapter = this.adapter;
+      this.adapter = null;
+      prevAdapter?.dispose();
+      await player.unload();
+      // Detach Shaka before attaching hls.js so both never fight over MediaSource.
+      if (!this.shakaDetached && typeof player.detach === 'function') {
+        await player.detach();
+        this.shakaDetached = true;
+      }
+      this.direct = null;
+      this.pendingLoadError = null;
+      this.consecutiveUmpErrors = { videoId: '', count: 0 };
+
+      const controller = new AbortController();
+      const fetchTimer = setTimeout(() => controller.abort(), 12_000);
+      let masterText: string;
+      try {
+        const resp = await fetch(proxyUrl(masterUrl), { signal: controller.signal });
+        if (!resp.ok) throw new Error(`Live HLS master answered ${resp.status}`);
+        masterText = await resp.text();
+      } finally {
+        clearTimeout(fetchTimer);
+      }
+      this.checkCurrent(generation);
+
+      const picked = pickLiveHlsAudioPlaylist(masterText, masterUrl);
+      const { default: Hls } = await import('hls.js');
+      if (!Hls.isSupported()) {
+        throw new Error('HLS playback is not supported in this browser');
+      }
+      this.checkCurrent(generation);
+
+      const BaseLoader = Hls.DefaultConfig.loader;
+      class ProxiedHlsLoader extends BaseLoader {
+        override load(
+          context: LoaderContext,
+          config: LoaderConfiguration,
+          callbacks: LoaderCallbacks<LoaderContext>,
+        ) {
+          context.url = proxyUrl(context.url);
+          super.load(context, config, callbacks);
+        }
+      }
+
+      const hls = new Hls({
+        enableWorker: false,
+        lowLatencyMode: false,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 8,
+        loader: ProxiedHlsLoader as unknown as typeof Hls.DefaultConfig.loader,
+      });
+      this.hls = hls;
+      this.current = { videoId, client, signed, mode: 'live-hls' };
+
+      let midStreamRecovered = false;
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const manifestTimer = setTimeout(() => {
+          finish(new Error('Live HLS manifest timed out'));
+        }, FIRST_AUDIO_TIMEOUT_MS);
+        const finish = (err?: Error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(manifestTimer);
+          if (err) {
+            if (this.hls === hls) {
+              this.hls = null;
+              hls.destroy();
+            }
+            reject(err);
+          } else {
+            resolve();
+          }
+        };
+        hls.once(Hls.Events.MANIFEST_PARSED, () => {
+          if (generation !== this.generation) {
+            finish(new SupersededError('Replaced by a newer load'));
+            return;
+          }
+          finish();
+        });
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data.fatal) return;
+          if (!settled) {
+            finish(new Error(`Live HLS failed (${data.details})`));
+            return;
+          }
+          if (this.hls !== hls || generation !== this.generation) return;
+          if (!midStreamRecovered && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            midStreamRecovered = true;
+            hls.startLoad();
+            return;
+          }
+          if (!midStreamRecovered && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            midStreamRecovered = true;
+            hls.recoverMediaError();
+            return;
+          }
+          this.recoverFromMidStreamFailure(
+            { videoId, client, signed, mode: 'live-hls' },
+            new Error(`Live HLS failed (${data.details})`),
+            false,
+            false,
+          );
+        });
+        hls.attachMedia(this.audio);
+        hls.loadSource(picked.url);
+      });
+      this.checkCurrent(generation);
+
+      await this.playAndWaitFirstAudio(videoId, autoplay, generation);
+      this.checkCurrent(generation);
+
+      const labelParts = [
+        picked.itag,
+        picked.codec ?? 'AAC',
+        picked.bitrateKbps ? `${picked.bitrateKbps}kbps` : null,
+        'LIVE',
+      ].filter(Boolean);
+      return {
+        videoId,
+        title: basic.title ?? '',
+        author: basic.author ?? '',
+        durationSec: 0,
+        thumbnails,
+        client,
+        format: labelParts.join(' '),
+        stream: {
+          codec: picked.codec ?? 'AAC',
+          itag: picked.itag,
+          bitrateKbps: picked.bitrateKbps,
+          sampleRateHz: 44100,
+          channels: 2,
+          mode: 'live-hls',
+        },
+        loudnessDb: info.player_config?.audio_config?.loudness_db ?? null,
+        isLive: true,
+      };
+    };
+
+    if (dashUrl) {
+      try {
+        return await loadLiveDash(dashUrl);
+      } catch (dashErr) {
+        if (dashErr instanceof SupersededError) throw dashErr;
+        if (!hlsUrl) throw dashErr;
+        trackLog.w(`${client} live DASH failed (${describe(dashErr)}); retrying live HLS`, videoId);
+        this.checkCurrent(generation);
+        return await loadLiveHls(hlsUrl);
+      }
+    }
+    if (hlsUrl) {
+      return await loadLiveHls(hlsUrl);
+    }
+    throw new Error('Live stream has no playable manifest');
+  }
+
   private async startStream(
     player: shaka.Player,
     resolved: ResolvedPlayer,
@@ -372,6 +658,9 @@ export class YouTubeEngine {
     generation: number,
     preferSabr = true,
   ): Promise<LoadedTrack> {
+    if (resolved.info.basic_info.is_live === true) {
+      return this.startLiveStream(player, resolved, autoplay, generation);
+    }
     const { videoId, client, info, signed } = resolved;
     const hasDirect = hasDirectAudio(info);
     const hasSabr = !!info.streaming_data?.server_abr_streaming_url;
@@ -392,9 +681,14 @@ export class YouTubeEngine {
     }
 
     const loadMode = async (direct: boolean): Promise<LoadedTrack> => {
+      this.cleanupLivePlayback();
       const prevAdapter = this.adapter;
       this.adapter = null;
       prevAdapter?.dispose();
+      if (this.shakaDetached) {
+        await player.attach(this.audio);
+        this.shakaDetached = false;
+      }
       await player.unload();
       this.direct = null;
       this.pendingLoadError = null;
@@ -415,33 +709,8 @@ export class YouTubeEngine {
       const format = `${selected.label} ${mode}`;
       if (direct || hasDirectVideo(info)) this.direct = resolved;
 
-      if (autoplay) {
-        let autoplayBlocked = false;
-        const attemptPlay = async (allowAbort: boolean): Promise<void> => {
-          try {
-            await this.audio.play();
-          } catch (error: unknown) {
-            // Autoplay without a gesture is refused; the track stays loaded for a tap.
-            if (error instanceof DOMException && error.name === 'NotAllowedError') {
-              autoplayBlocked = true;
-              trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
-              return;
-            }
-            if (allowAbort && error instanceof DOMException && error.name === 'AbortError') {
-              return;
-            }
-            throw error;
-          }
-        };
-        await attemptPlay(true);
-        await this.firstAudio(generation);
-        this.checkCurrent(generation);
-        if (this.audio.paused && !autoplayBlocked) {
-          await attemptPlay(false);
-        }
-      } else {
-        await this.firstAudio(generation);
-      }
+      await this.playAndWaitFirstAudio(videoId, autoplay, generation);
+      this.checkCurrent(generation);
 
       const basic = info.basic_info;
       return {
@@ -767,6 +1036,20 @@ export class YouTubeEngine {
     trackLog.w(line, current?.videoId ?? null);
     if (!current || (!critical && !isRefusal(error) && !escalatedEmptyUmp)) return;
 
+    this.recoverFromMidStreamFailure(current, error, escalatedEmptyUmp, isRefusal(error));
+  }
+
+  private recoverFromMidStreamFailure(
+    current: {
+      videoId: string;
+      client: PlayerClientName;
+      signed: boolean;
+      mode: 'direct' | 'SABR' | 'live-dash' | 'live-hls';
+    },
+    error: unknown,
+    escalatedEmptyUmp: boolean,
+    refusal: boolean,
+  ) {
     // Reset recovery counter when switching tracks; stop instead of infinite retries on the same track.
     if (this.recoveryState.videoId !== current.videoId) {
       this.recoveryState = { videoId: current.videoId, count: 0 };
@@ -784,17 +1067,20 @@ export class YouTubeEngine {
     this.recoveringVideoId = current.videoId;
     this.consecutiveUmpErrors = { videoId: '', count: 0 };
     this.stalledBufferedUmp = { videoId: '', bufferedEnd: -1, count: 0 };
+    const shakaErr = error instanceof shaka.util.Error ? error : null;
     const refreshBotguard =
-      isAttestationShakaError(error) &&
+      shakaErr !== null &&
+      isAttestationShakaError(shakaErr) &&
       usesWebPo(current.client) &&
       this.botguardRefreshedFor !== current.videoId;
-    const retrySameClientAfterRefresh = refreshBotguard && error.data?.[0] === 'Stream attestation required';
+    const retrySameClientAfterRefresh =
+      refreshBotguard && shakaErr?.data?.[0] === 'Stream attestation required';
     if (refreshBotguard) {
       this.botguardRefreshedFor = current.videoId;
       botguard.invalidate();
       trackLog.w(`${current.client} attestation refused mid-stream; refreshing BotGuard`, current.videoId);
     }
-    const switchToSabr = current.mode === 'direct' && isRefusal(error);
+    const switchToSabr = current.mode === 'direct' && refusal;
     if (switchToSabr) {
       this.markDirectRefused(current.videoId);
       trackLog.w(`${current.client} direct refused mid-stream; switching track to SABR`, current.videoId);
@@ -802,11 +1088,16 @@ export class YouTubeEngine {
       excludeClient(
         current.videoId,
         current.client,
-        escalatedEmptyUmp ? 'repeated empty/aborted UMP response' : `stream error ${error.code}`,
+        escalatedEmptyUmp
+          ? 'repeated empty/aborted UMP response'
+          : shakaErr
+            ? `stream error ${shakaErr.code}`
+            : describe(error),
         current.signed,
       );
     }
-    const resumeAt = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+    const isLiveMode = current.mode === 'live-dash' || current.mode === 'live-hls';
+    const resumeAt = isLiveMode ? 0 : Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
     const wasPlaying = !this.audio.paused || this.shouldResumeOnRecover();
     this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying, preferSabr: true })
       .then((track) => {
@@ -835,11 +1126,54 @@ export class YouTubeEngine {
     abort?.(new SupersededError('Playback stopped'));
     this.current = null;
     this.direct = null;
+    this.cleanupLivePlayback();
     const prevAdapter = this.adapter;
     this.adapter = null;
     prevAdapter?.dispose();
     await this.player?.unload();
   }
+}
+
+/** Selects the highest-quality audio-only media playlist from a live HLS master manifest. */
+export function pickLiveHlsAudioPlaylist(
+  masterPlaylist: string,
+  masterUrl: string,
+): { url: string; itag: string | null; bitrateKbps: number | null; codec: string | null } {
+  const candidates: Array<{ url: string; groupId: string | null; itag: string | null }> = [];
+  for (const rawLine of masterPlaylist.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('#EXT-X-MEDIA:')) continue;
+    if (!/(?:[:,\s]|^)TYPE=AUDIO(?:,|$)/i.test(line)) continue;
+    const uriMatch = line.match(/URI="([^"]+)"/i);
+    if (!uriMatch?.[1]) continue;
+    let resolvedUrl: string;
+    try {
+      resolvedUrl = new URL(uriMatch[1], masterUrl).toString();
+    } catch {
+      resolvedUrl = uriMatch[1];
+    }
+    const groupMatch = line.match(/GROUP-ID="([^"]+)"/i);
+    const itagMatch = resolvedUrl.match(/\/itag\/(\d+)\//i);
+    candidates.push({
+      url: resolvedUrl,
+      groupId: groupMatch?.[1] ?? null,
+      itag: itagMatch?.[1] ?? null,
+    });
+  }
+
+  const pick234 = candidates.find((c) => c.groupId === '234' || c.itag === '234');
+  if (pick234) {
+    return { url: pick234.url, itag: '234', bitrateKbps: 128, codec: 'AAC' };
+  }
+  const pick233 = candidates.find((c) => c.groupId === '233' || c.itag === '233');
+  if (pick233) {
+    return { url: pick233.url, itag: '233', bitrateKbps: 48, codec: 'AAC' };
+  }
+  const last = candidates[candidates.length - 1];
+  if (last) {
+    return { url: last.url, itag: last.itag, bitrateKbps: null, codec: 'AAC' };
+  }
+  return { url: masterUrl, itag: null, bitrateKbps: null, codec: 'AAC' };
 }
 
 /** The codec under its usual name rather than its RFC 6381 string (the phone's codecLabel). */
